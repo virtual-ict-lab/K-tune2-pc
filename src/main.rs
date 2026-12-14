@@ -1161,7 +1161,12 @@ fn jump(ui: &AppWindow, idx: usize) {
 
 /// Reset the queue to `tracks` and play the first one.
 fn play_tracks(ui: &AppWindow, tracks: Vec<Track>) {
-    if tracks.is_empty() {
+    play_tracks_at(ui, tracks, 0);
+}
+
+/// Reset the queue to `tracks` and play the one at `start`.
+fn play_tracks_at(ui: &AppWindow, tracks: Vec<Track>, start: usize) {
+    if start >= tracks.len() {
         return;
     }
     with(|s| {
@@ -1171,7 +1176,7 @@ fn play_tracks(ui: &AppWindow, tracks: Vec<Track>) {
         s.radio_wait = false;
     });
     rebuild_queue_model(ui);
-    jump(ui, 0);
+    jump(ui, start);
     queue_changed(ui);
 }
 
@@ -2897,14 +2902,16 @@ fn main() {
     g.on_play_track(move |list, i| {
         let ui = w.unwrap();
         let Ok(i) = usize::try_from(i) else { return };
-        // A song picked from a list: the queue becomes that song and the rest of the list.
+        // A song picked from a playlist: the queue becomes the whole playlist (in the shown
+        // order), so "previous" reaches the songs above it. From search results: that song
+        // and the ones after it.
         let tracks = with(|s| match list as usize {
-            LIST_TRACKS => s.page_tracks.get(i..).map(<[Track]>::to_vec),
-            LIST_RESULTS => s.results.get(i..).map(<[Track]>::to_vec),
+            LIST_TRACKS => (i < s.page_tracks.len()).then(|| (s.page_tracks.clone(), i)),
+            LIST_RESULTS => s.results.get(i..).map(|t| (t.to_vec(), 0)),
             _ => None,
         });
         match tracks {
-            Some(t) => play_tracks(&ui, t),
+            Some((t, start)) => play_tracks_at(&ui, t, start),
             None => jump(&ui, i),
         }
     });
