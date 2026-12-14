@@ -1420,7 +1420,15 @@ fn show_page_tracks(ui: &AppWindow, keep_scroll: bool) {
 }
 
 fn set_page_sort(ui: &AppWindow, sort: i32) {
-    with(|s| s.page_sort = sort.clamp(0, 6));
+    let changed = with(|s| {
+        s.page_sort = sort.clamp(0, 6);
+        let changed = s.saved.settings.pl_sort != s.page_sort;
+        s.saved.settings.pl_sort = s.page_sort;
+        changed
+    });
+    if changed {
+        schedule_save();
+    }
     show_page_tracks(ui, false);
 }
 
@@ -2746,6 +2754,7 @@ fn main() {
     }
     let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1);
 
+    let pl_sort = saved.settings.pl_sort.clamp(0, 6);
     STATE.with(|s| {
         *s.borrow_mut() = Some(State {
             api: api_tx,
@@ -2769,7 +2778,7 @@ fn main() {
             page_tracks: Vec::new(),
             page_orig: Vec::new(),
             page_editable: false,
-            page_sort: 0,
+            page_sort: pl_sort,
             page_info: SavedPlaylist::default(),
             add_vid: String::new(),
             add_options: Vec::new(),

@@ -67,6 +67,9 @@ pub struct Settings {
     pub check_updates: bool,
     /// Version whose "new version" notice was closed; it is not shown again.
     pub dismissed_update: String,
+    /// Playlist track order: 0 = YouTube Music's, 1 = reversed, 2 = title, 3 = artist,
+    /// 4 = album, 5 = shortest first, 6 = longest first.
+    pub pl_sort: i32,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -136,6 +139,7 @@ impl Default for Settings {
             seek: String::new(),
             check_updates: true,
             dismissed_update: String::new(),
+            pl_sort: 0,
         }
     }
 }
