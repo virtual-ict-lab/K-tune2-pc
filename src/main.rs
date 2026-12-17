@@ -470,6 +470,11 @@ fn enabled_ids(list: &[store::SourcePref]) -> Vec<String> {
     list.iter().filter(|s| s.enabled).map(|s| s.id.clone()).collect()
 }
 
+/// What the resolver tries, in order.
+fn stream_ids(st: &store::Settings) -> Vec<String> {
+    if st.play_as_is { vec![resolver::AS_IS.into()] } else { enabled_ids(&st.stream_sources) }
+}
+
 /// Brings the saved source lists in line with what exists (new providers, installed or
 /// removed add-ons) and hands the stream order to the resolver.
 fn sync_sources(s: &mut State) {
@@ -478,7 +483,7 @@ fn sync_sources(s: &mut State) {
     let st = &mut s.saved.settings;
     st.stream_sources = store::merge_sources(&st.stream_sources, &known);
     st.lyric_sources = store::merge_sources(&st.lyric_sources, &store::default_lyric_sources());
-    s.resolver.set_sources(enabled_ids(&s.saved.settings.stream_sources));
+    s.resolver.set_sources(stream_ids(&s.saved.settings));
 }
 
 fn push_sources(ui: &AppWindow) {
@@ -928,6 +933,7 @@ fn push_settings(ui: &AppWindow) {
     g.set_discord(st.discord);
     g.set_close_to_tray(st.close_to_tray);
     g.set_prefer_synced(st.prefer_synced);
+    g.set_play_as_is(st.play_as_is);
     g.set_check_updates(st.check_updates);
     g.set_language_mode(st.language.clamp(0, 4));
     g.set_app_version(update::CURRENT.into());
@@ -3300,6 +3306,22 @@ fn main() {
             }
         });
         sources_changed(&w.unwrap(), kind);
+    });
+    let w = ui.as_weak();
+    g.on_set_play_as_is(move |on| {
+        let ui = w.unwrap();
+        with(|s| {
+            s.saved.settings.play_as_is = on;
+            // The prefetched next song may be the other version: load it again.
+            if let Some(m) = s.mpv.clone() {
+                while s.entries.len() > 1 {
+                    let _ = m.command(&["playlist-remove", "1"]);
+                    s.entries.pop();
+                }
+            }
+        });
+        sources_changed(&ui, 0);
+        with(sync_next);
     });
     let w = ui.as_weak();
     g.on_open_addons_folder(move || {

@@ -219,6 +219,8 @@ export global AppState {
     in-out property <[SourceItem]> stream-sources;
     in-out property <[SourceItem]> lyric-sources;
     in-out property <bool> prefer-synced: true;
+    // play the registered version itself; the source list is not used
+    in-out property <bool> play-as-is;
 
     // popup menu
     in-out property <bool> menu-open: false;
@@ -286,6 +288,7 @@ export global AppState {
     // kind: 0 = stream sources, 1 = lyric sources
     callback source-move(int, int, int);
     callback source-toggle(int, int, bool);
+    callback set-play-as-is(bool);
     callback open-addons-folder();
     // appearance: 0 system, 1 dark, 2 light
     in-out property <int> theme-mode: 0;
@@ -1199,12 +1202,17 @@ component SettingsPage inherits Rectangle {
             }
             Rectangle { height: 8px; }
             SectionTitle { text: @tr("曲の取得元"); font-size: 15px; color: Theme.accent; }
-            Text {
+            SettingRow {
+                title: @tr("登録されている音源をそのまま流す");
+                note: @tr("プレイリストなどに登録されている曲や動画を、公式音源や MV など別のバージョンに差し替えずに再生します。オンの間は取得元の優先順位とアドオンを使いません。次に読み込む曲から反映されます。");
+                Switch { checked <=> AppState.play-as-is; toggled => { AppState.set-play-as-is(self.checked); } }
+            }
+            if !AppState.play-as-is: Text {
                 text: @tr("上から順に試し、最初に取得できた音源を再生します。オフにした取得元は使いません。");
                 color: Theme.subtext; font-size: 12px; wrap: word-wrap;
             }
-            SourceList { model: AppState.stream-sources; kind: 0; }
-            HorizontalLayout {
+            if !AppState.play-as-is: SourceList { model: AppState.stream-sources; kind: 0; }
+            if !AppState.play-as-is: HorizontalLayout {
                 spacing: 8px;
                 Text {
                     text: @tr("アドオン：設定フォルダの addons に JSON を置くと追加されます（書式は README を参照）。");

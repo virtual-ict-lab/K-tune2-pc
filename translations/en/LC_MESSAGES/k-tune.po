@@ -466,3 +466,9 @@ msgstr "Sleep timer"
 
 msgid "スリープタイマー: {}"
 msgstr "Sleep timer: {}"
+
+msgid "登録されている音源をそのまま流す"
+msgstr "Play the registered audio as is"
+
+msgid "プレイリストなどに登録されている曲や動画を、公式音源や MV など別のバージョンに差し替えずに再生します。オンの間は取得元の優先順位とアドオンを使いません。次に読み込む曲から反映されます。"
+msgstr "Plays the exact song or video in the playlist etc., without switching to another version such as the official audio or the music video. While on, the source order and add-ons are not used. Applies from the next song loaded."
