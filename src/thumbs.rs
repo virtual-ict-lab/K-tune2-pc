@@ -19,6 +19,8 @@ pub enum ThumbTarget {
     /// Sidebar (pinned / recent playlists).
     Recent { gen: u64, index: usize },
     Home { gen: u64, shelf: usize, index: usize },
+    /// Card on an artist page.
+    Artist { gen: u64, shelf: usize, index: usize },
     /// Row of a lazy list: 0 = playlist tracks, 1 = search results, 2 = queue.
     Row { list: usize, gen: u64, index: usize },
     Art { token: u64 },

@@ -260,9 +260,11 @@ pub struct Track {
     pub audio: Option<bool>,
     /// Entry id inside a playlist (`playlistSetVideoId`), needed to move / remove it.
     pub set_id: String,
+    /// The artists that have a page: (name, channel id "UC…").
+    pub artists: Vec<(String, String)>,
 }
 
-/// A playlist or album page.
+/// A playlist, album or artist page.
 #[derive(Clone, Debug, Default)]
 pub struct PlaylistPage {
     pub title: String,
@@ -271,6 +273,10 @@ pub struct PlaylistPage {
     pub tracks: Vec<Track>,
     /// The user's own playlist: songs can be added, removed and moved, the playlist deleted.
     pub editable: bool,
+    /// Artist pages: heading of the songs ("人気曲"), empty when the artist has none.
+    pub songs_title: String,
+    /// Artist pages: albums, singles, videos, playlists, similar artists, …
+    pub shelves: Vec<HomeShelf>,
 }
 
 /// One action of [`Client::edit_playlist`].
@@ -284,7 +290,7 @@ pub enum PlaylistEdit {
 
 #[derive(Clone, Debug)]
 pub enum HomeTarget {
-    /// Playlist / album page (browseId).
+    /// Playlist / album / artist page (browseId).
     Browse(String),
     Song(Track),
 }
@@ -297,10 +303,36 @@ pub struct HomeItem {
     pub target: HomeTarget,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct HomeShelf {
     pub title: String,
     pub items: Vec<HomeItem>,
+    /// (browse id, params) of the page with everything, when the shelf shows only a part.
+    pub more: Option<(String, String)>,
+    /// `items` is everything (loaded from `more`).
+    pub all: bool,
+}
+
+impl HomeShelf {
+    /// Adds the items of the `more` page. That page can lack some of the shown items (EPs) or
+    /// even be empty, so nothing shown is dropped.
+    pub fn add_all(&mut self, items: Vec<HomeItem>) {
+        for item in items {
+            if !self.items.iter().any(|i| i.target.id() == item.target.id()) {
+                self.items.push(item);
+            }
+        }
+        self.all = true;
+    }
+}
+
+impl HomeTarget {
+    fn id(&self) -> &str {
+        match self {
+            HomeTarget::Browse(id) => id,
+            HomeTarget::Song(t) => &t.video_id,
+        }
+    }
 }
 
 pub struct Client {
@@ -439,8 +471,58 @@ impl Client {
         Ok(out)
     }
 
-    /// Playlist (`VL…`) or album (`MPREb_…`) page with all tracks.
+    /// Artist or channel page (`UC…`): all songs of the artist, or the videos shown on the
+    /// page of a channel without songs.
+    fn artist(&self, channel_id: &str) -> Result<PlaylistPage, String> {
+        let v = self.post("browse", json!({ "browseId": channel_id }), "")?;
+        let (mut page, all_songs) = parse_artist(&v);
+        // The page itself lists only the top five songs.
+        if let Some(full) = all_songs.and_then(|id| self.playlist(&id).ok()) {
+            if full.tracks.len() >= page.tracks.len() {
+                page.tracks = full.tracks;
+            }
+        }
+        Ok(page)
+    }
+
+    /// All items of a shelf whose page shows only some of them (an artist's albums / singles).
+    pub fn shelf_items(&self, (id, params): &(String, String)) -> Result<Vec<HomeItem>, String> {
+        let mut body = json!({ "browseId": id });
+        if !params.is_empty() {
+            body["params"] = json!(params);
+        }
+        let mut v = self.post("browse", body, "")?;
+        let mut out: Vec<HomeItem> = Vec::new();
+        for _ in 0..20 {
+            let mut nodes = Vec::new();
+            collect_key(&v, "musicTwoRowItemRenderer", &mut nodes);
+            let before = out.len();
+            out.extend(nodes.into_iter().filter_map(parse_card));
+            if out.len() == before {
+                break;
+            }
+            v = match self.next_page(&v)? {
+                Some(next) => next,
+                None => break,
+            };
+        }
+        Ok(out)
+    }
+
+    /// The artists of a song whose list entry did not link to them.
+    pub fn artists_of(&self, video_id: &str) -> Result<Vec<(String, String)>, String> {
+        let v = self.post("next", json!({ "videoId": video_id, "isAudioOnly": true }), "")?;
+        let mut nodes = Vec::new();
+        collect_key(&v, "playlistPanelVideoRenderer", &mut nodes);
+        let entry = nodes.iter().find(|n| n["videoId"] == video_id);
+        Ok(entry.map(|n| artist_links(&n["longBylineText"])).unwrap_or_default())
+    }
+
+    /// Playlist (`VL…`), album (`MPREb_…`) or artist (`UC…`) page with all tracks.
     pub fn playlist(&self, browse_id: &str) -> Result<PlaylistPage, String> {
+        if browse_id.starts_with("UC") {
+            return self.artist(browse_id);
+        }
         let first = self.post("browse", json!({ "browseId": browse_id }), "")?;
         let mut page = PlaylistPage::default();
         page.editable = find_key(&first, "musicEditablePlaylistDetailHeaderRenderer").is_some();
@@ -569,13 +651,10 @@ impl Client {
             let mut nodes = Vec::new();
             collect_key(&v, "musicCarouselShelfRenderer", &mut nodes);
             for s in nodes {
-                let title = runs_text(&s["header"]["musicCarouselShelfBasicHeaderRenderer"]["title"]);
-                let items: Vec<HomeItem> = s["contents"]
-                    .as_array()
-                    .map(|a| a.iter().filter_map(parse_home_item).collect())
-                    .unwrap_or_default();
-                if !items.is_empty() {
-                    shelves.push(HomeShelf { title, items });
+                let mut shelf = parse_shelf(s);
+                shelf.items.retain(|i| !matches!(&i.target, HomeTarget::Browse(id) if id.starts_with("UC")));
+                if !shelf.items.is_empty() {
+                    shelves.push(shelf);
                 }
             }
             if page == 2 {
@@ -843,30 +922,25 @@ fn parse_playlist(n: &Value) -> Option<Playlist> {
     })
 }
 
+/// A row of cards (`musicCarouselShelfRenderer`).
+fn parse_shelf(s: &Value) -> HomeShelf {
+    let hdr = &s["header"]["musicCarouselShelfBasicHeaderRenderer"];
+    let more = &hdr["moreContentButton"]["buttonRenderer"]["navigationEndpoint"]["browseEndpoint"];
+    HomeShelf {
+        title: runs_text(&hdr["title"]),
+        items: s["contents"].as_array().map(|a| a.iter().filter_map(parse_home_item).collect()).unwrap_or_default(),
+        // Playlists and discographies; the other "more" pages are empty for us.
+        more: more["browseId"]
+            .as_str()
+            .filter(|id| id.starts_with("VL") || id.starts_with("MPAD"))
+            .map(|id| (id.to_string(), more["params"].as_str().unwrap_or_default().to_string())),
+        all: false,
+    }
+}
+
 fn parse_home_item(v: &Value) -> Option<HomeItem> {
     if let Some(n) = v.get("musicTwoRowItemRenderer") {
-        let title = runs_text(&n["title"]);
-        let subtitle = runs_text(&n["subtitle"]);
-        let thumbs = thumbs_of(&n["thumbnailRenderer"]);
-        let nav = &n["navigationEndpoint"];
-        if let Some(id) = nav["browseEndpoint"]["browseId"].as_str() {
-            // Only pages we can show as a track list: playlists and albums.
-            if id.starts_with("VL") || id.starts_with("MPRE") {
-                return Some(HomeItem { title, subtitle, thumbs, target: HomeTarget::Browse(id.to_string()) });
-            }
-            return None;
-        }
-        let vid = nav["watchEndpoint"]["videoId"].as_str()?;
-        let artist = subtitle.split(" • ").last().unwrap_or_default().to_string();
-        let track = Track {
-            video_id: vid.to_string(),
-            title: title.clone(),
-            artist,
-            thumbs: thumbs.clone(),
-            audio: video_kind(nav),
-            ..Default::default()
-        };
-        return Some(HomeItem { title, subtitle, thumbs, target: HomeTarget::Song(track) });
+        return parse_card(n);
     }
     let t = parse_track(v.get("musicResponsiveListItemRenderer")?)?;
     Some(HomeItem {
@@ -875,6 +949,39 @@ fn parse_home_item(v: &Value) -> Option<HomeItem> {
         thumbs: t.thumbs.clone(),
         target: HomeTarget::Song(t),
     })
+}
+
+fn parse_card(n: &Value) -> Option<HomeItem> {
+    let title = runs_text(&n["title"]);
+    let subtitle = runs_text(&n["subtitle"]);
+    let thumbs = thumbs_of(&n["thumbnailRenderer"]);
+    let nav = &n["navigationEndpoint"];
+    if let Some(id) = nav["browseEndpoint"]["browseId"].as_str() {
+        // Only pages we can show: playlists, albums and artists.
+        if id.starts_with("VL") || id.starts_with("MPRE") || id.starts_with("UC") {
+            return Some(HomeItem { title, subtitle, thumbs, target: HomeTarget::Browse(id.to_string()) });
+        }
+        return None;
+    }
+    let vid = nav["watchEndpoint"]["videoId"].as_str()?;
+    // "Song • Artist" or "Artist • 1.4億回視聴": the part that links to the artist.
+    let artists = artist_links(&n["subtitle"]);
+    let mut parts = subtitle.split(" • ");
+    let artist = match artists.first() {
+        Some((name, _)) => parts.find(|p| p.contains(name.as_str())),
+        None => parts.filter(|p| !is_count(p)).last(),
+    };
+    let artist = artist.unwrap_or_default().to_string();
+    let track = Track {
+        artists,
+        video_id: vid.to_string(),
+        title: title.clone(),
+        artist,
+        thumbs: thumbs.clone(),
+        audio: video_kind(nav),
+        ..Default::default()
+    };
+    Some(HomeItem { title, subtitle, thumbs, target: HomeTarget::Song(track) })
 }
 
 /// Song or video, from the musicVideoType of the item's watch endpoint.
@@ -891,6 +998,68 @@ fn collect_tracks(v: &Value, out: &mut Vec<Track>) {
 fn is_duration(s: &str) -> bool {
     let s = s.trim();
     !s.is_empty() && s.contains(':') && s.chars().all(|c| c.is_ascii_digit() || c == ':')
+}
+
+/// "1.4億回視聴", "再生回数 2944万 回", "12M views" …: a count, not an album.
+fn is_count(s: &str) -> bool {
+    ["視聴", "再生回数", "高評価", "views", "plays", "likes", "مشاهدة", "مشاهدات", "تشغيل", "إعجاب"].iter().any(|w| s.contains(w))
+}
+
+/// (text, browse id) of the linked parts of a text.
+fn links(v: &Value) -> impl Iterator<Item = (&str, &str)> {
+    v["runs"].as_array().into_iter().flatten().filter_map(|r| {
+        Some((r["text"].as_str()?, r["navigationEndpoint"]["browseEndpoint"]["browseId"].as_str()?))
+    })
+}
+
+fn artist_links(v: &Value) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (name, id) in links(v) {
+        if id.starts_with("UC") && !out.iter().any(|a| a.1 == id) {
+            out.push((name.to_string(), id.to_string()));
+        }
+    }
+    out
+}
+
+/// An artist / channel page and the id of the playlist with all songs, if there is one.
+fn parse_artist(v: &Value) -> (PlaylistPage, Option<String>) {
+    let mut page = PlaylistPage::default();
+    let hdr = &v["header"];
+    if let Some(h) = hdr.get("musicImmersiveHeaderRenderer").or_else(|| hdr.get("musicVisualHeaderRenderer")) {
+        page.title = runs_text(&h["title"]);
+        page.subtitle = runs_text(&h["monthlyListenerCount"]);
+        // Channels: the round picture instead of the banner.
+        page.thumbs = thumbs_of(&h["foregroundThumbnail"]);
+        if page.thumbs.is_empty() {
+            page.thumbs = thumbs_of(&h["thumbnail"]);
+        }
+    }
+    let mut all_songs = None;
+    if let Some(shelf) = find_key(v, "musicShelfRenderer") {
+        collect_tracks(shelf, &mut page.tracks);
+        page.songs_title = runs_text(&shelf["title"]);
+        all_songs = shelf["bottomEndpoint"]["browseEndpoint"]["browseId"]
+            .as_str()
+            .or_else(|| links(&shelf["title"]).next().map(|l| l.1))
+            .filter(|id| id.starts_with("VL"))
+            .map(str::to_string);
+    }
+    let mut shelves = Vec::new();
+    collect_key(v, "musicCarouselShelfRenderer", &mut shelves);
+    page.shelves = shelves.into_iter().map(parse_shelf).filter(|s| !s.items.is_empty()).collect();
+    // A channel without songs: "play" plays its videos.
+    if page.tracks.is_empty() {
+        page.songs_title.clear();
+        for item in page.shelves.iter().flat_map(|s| &s.items) {
+            if let HomeTarget::Song(t) = &item.target {
+                if !page.tracks.iter().any(|o| o.video_id == t.video_id) {
+                    page.tracks.push(t.clone());
+                }
+            }
+        }
+    }
+    (page, all_songs)
 }
 
 fn parse_track(r: &Value) -> Option<Track> {
@@ -914,12 +1083,16 @@ fn parse_track(r: &Value) -> Option<Track> {
         }
     }
     let artist = parts.first().map(|s| s.to_string()).unwrap_or_default();
-    let mut album = runs_text(flex(2));
-    if album.is_empty() && parts.len() >= 2 {
-        album = parts[1].to_string();
-    }
+    // The album links to its page. An artist's songs have the play count in the third column
+    // and the album in the fourth; videos have a view count instead of an album.
+    let linked = (1..5).find_map(|i| links(flex(i)).find(|l| l.1.starts_with("MPRE"))).map(|l| l.0.to_string());
+    let album = linked.unwrap_or_else(|| {
+        let third = runs_text(flex(2));
+        let text = if third.is_empty() { parts.get(1).map(|s| s.to_string()).unwrap_or_default() } else { third };
+        if is_count(&text) { String::new() } else { text }
+    });
     let set_id = r["playlistItemData"]["playlistSetVideoId"].as_str().unwrap_or_default().to_string();
-    Some(Track { video_id: video_id.to_string(), title, artist, album, duration, thumbs: thumbs_of(&r["thumbnail"]), audio: video_kind(r), set_id })
+    Some(Track { video_id: video_id.to_string(), title, artist, album, duration, thumbs: thumbs_of(&r["thumbnail"]), audio: video_kind(r), set_id, artists: artist_links(flex(1)) })
 }
 
 /// Item of a "next"/radio panel.
@@ -932,7 +1105,7 @@ fn parse_panel_item(n: &Value) -> Option<Track> {
     // Songs: "Artist • Album • 2020"; videos: "Artist • 1.4億回視聴 • …".
     let album = parts
         .get(1)
-        .filter(|p| !["視聴", "views", "高評価", "likes", "مشاهدة", "إعجاب"].iter().any(|w| p.contains(w)))
+        .filter(|p| !is_count(p))
         .map(|s| s.to_string())
         .unwrap_or_default();
     Some(Track {
@@ -943,6 +1116,7 @@ fn parse_panel_item(n: &Value) -> Option<Track> {
         duration: runs_text(&n["lengthText"]),
         thumbs: thumbs_of(&n["thumbnail"]),
         audio: video_kind(n),
+        artists: artist_links(&n["longBylineText"]),
         ..Default::default()
     })
 }
@@ -1089,6 +1263,130 @@ mod tests {
         });
         let t = parse_track(&v).unwrap();
         assert_eq!((t.video_id.as_str(), t.artist.as_str(), t.album.as_str(), t.duration.as_str()), ("abc", "Artist", "Album", "3:25"));
+    }
+
+    fn link(text: &str, id: &str) -> Value {
+        json!({"text": text, "navigationEndpoint": {"browseEndpoint": {"browseId": id}}})
+    }
+
+    fn column(runs: Value) -> Value {
+        json!({"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": runs}}})
+    }
+
+    #[test]
+    fn artists_and_album() {
+        // An artist's song list: title, artists, play count, album.
+        let v = json!({
+            "playlistItemData": {"videoId": "abc"},
+            "flexColumns": [
+                column(json!([{"text": "Song"}])),
+                column(json!([link("Ado", "UC1"), {"text": "、"}, link("初音ミク", "UC2")])),
+                column(json!([{"text": "再生回数 2944万 回"}])),
+                column(json!([link("Album", "MPREb_1")]))
+            ]
+        });
+        let t = parse_track(&v).unwrap();
+        assert_eq!((t.artist.as_str(), t.album.as_str()), ("Ado、初音ミク", "Album"));
+        assert_eq!(t.artists, [("Ado".to_string(), "UC1".to_string()), ("初音ミク".to_string(), "UC2".to_string())]);
+        // A video: the view count is no album.
+        let v = json!({
+            "playlistItemData": {"videoId": "abc"},
+            "flexColumns": [
+                column(json!([{"text": "Song"}])),
+                column(json!([link("=LOVE", "UC1"), {"text": " • "}, {"text": "5503万回視聴"}, {"text": " • "}, {"text": "4:04"}]))
+            ]
+        });
+        let t = parse_track(&v).unwrap();
+        assert_eq!((t.artist.as_str(), t.album.as_str(), t.duration.as_str()), ("=LOVE", "", "4:04"));
+        // An album called "Views" is one.
+        let v = json!({
+            "playlistItemData": {"videoId": "abc"},
+            "flexColumns": [column(json!([{"text": "Song"}])), column(json!([link("Drake", "UC1")])), column(json!([link("Views", "MPREb_2")]))]
+        });
+        assert_eq!(parse_track(&v).unwrap().album, "Views");
+    }
+
+    #[test]
+    fn artist_page() {
+        let v = json!({
+            "header": {"musicImmersiveHeaderRenderer": {"title": {"runs": [{"text": "=LOVE"}]}}},
+            "contents": [{"musicShelfRenderer": {
+                "title": {"runs": [link("人気曲", "VLOLAK1")]},
+                "contents": [{"musicResponsiveListItemRenderer": {"playlistItemData": {"videoId": "a"}, "flexColumns": [column(json!([{"text": "Song"}]))]}}]
+            }}]
+        });
+        let (page, all) = parse_artist(&v);
+        assert_eq!((page.title.as_str(), page.tracks.len(), all.as_deref()), ("=LOVE", 1, Some("VLOLAK1")));
+        // A channel without songs: its videos (but not its playlists).
+        let v = json!({
+            "header": {"musicVisualHeaderRenderer": {"title": {"runs": [{"text": "Channel"}]}}},
+            "contents": [{"musicCarouselShelfRenderer": {"contents": [
+                {"musicTwoRowItemRenderer": {
+                    "title": {"runs": [{"text": "Video"}]},
+                    "subtitle": {"runs": [link("Channel", "UC1"), {"text": " • "}, {"text": "1.5万回視聴"}]},
+                    "navigationEndpoint": {"watchEndpoint": {"videoId": "v"}}
+                }},
+                {"musicTwoRowItemRenderer": {
+                    "title": {"runs": [{"text": "List"}]},
+                    "navigationEndpoint": {"browseEndpoint": {"browseId": "VLPL1"}}
+                }}
+            ]}}]
+        });
+        let (page, all) = parse_artist(&v);
+        assert!(all.is_none());
+        assert_eq!(page.tracks.iter().map(|t| (t.video_id.as_str(), t.artist.as_str())).collect::<Vec<_>>(), [("v", "Channel")]);
+        assert_eq!((page.songs_title.as_str(), page.shelves.len(), page.shelves[0].items.len()), ("", 1, 2));
+    }
+
+    #[test]
+    fn artist_shelves() {
+        let card = |id: &str| json!({"musicTwoRowItemRenderer": {"title": {"runs": [{"text": id}]}, "navigationEndpoint": {"browseEndpoint": {"browseId": id}}}});
+        let shelf = |title: &str, more: &str, ids: &[&str]| {
+            json!({"musicCarouselShelfRenderer": {
+                "header": {"musicCarouselShelfBasicHeaderRenderer": {
+                    "title": {"runs": [{"text": title}]},
+                    "moreContentButton": {"buttonRenderer": {"navigationEndpoint": {"browseEndpoint": {"browseId": more, "params": "p"}}}}
+                }},
+                "contents": ids.iter().map(|i| card(i)).collect::<Vec<_>>()
+            }})
+        };
+        // Podcasts cannot be shown: no empty shelf for them.
+        let v = json!({"contents": [
+            shelf("アルバム", "MPADUC1", &["MPREb_1", "MPREb_2"]),
+            shelf("ポッドキャスト", "MPSP1", &["MPSP2"]),
+            shelf("おすすめのアーティスト", "UC1", &["UC2"])
+        ]});
+        let (page, _) = parse_artist(&v);
+        let s: Vec<_> = page.shelves.iter().map(|s| (s.title.as_str(), s.items.len(), s.more.as_ref().map(|m| m.0.as_str()))).collect();
+        assert_eq!(s, [("アルバム", 2, Some("MPADUC1")), ("おすすめのアーティスト", 1, None)]);
+        // "Show all" keeps what its page lacks.
+        let mut albums = page.shelves[0].clone();
+        albums.add_all(["MPREb_2", "MPREb_3"].iter().filter_map(|i| parse_home_item(&card(i))).collect());
+        assert_eq!(albums.items.iter().map(|i| i.title.as_str()).collect::<Vec<_>>(), ["MPREb_1", "MPREb_2", "MPREb_3"]);
+        assert!(albums.all);
+    }
+
+    /// `cargo test live_artist -- --ignored --nocapture` (anonymous).
+    #[test]
+    #[ignore]
+    fn live_artist() {
+        let c = Client::anonymous();
+        let p = c.playlist("UCMUMFn5vbqKrl76gy93ABNQ").unwrap();
+        println!("{} / {} / {} songs, first = {:?}", p.title, p.subtitle, p.tracks.len(), p.tracks.first());
+        assert!(p.tracks.len() > 5 && p.tracks.iter().all(|t| !is_count(&t.album) && !t.artists.is_empty()));
+        for s in &p.shelves {
+            println!("  {}: {} items, more = {:?}", s.title, s.items.len(), s.more.as_ref().map(|m| &m.0));
+        }
+        let singles = p.shelves.iter().filter_map(|s| s.more.as_ref()).filter(|m| m.0.starts_with("MPAD")).last().unwrap();
+        let all = c.shelf_items(singles).unwrap();
+        println!("  all singles: {}", all.len());
+        assert!(all.len() > 10);
+        let p = c.playlist("UCtnO2N4kPTXmyvedjGWdx3Q").unwrap();
+        println!("{} / {} videos, first = {:?}", p.title, p.tracks.len(), p.tracks.first());
+        assert!(!p.tracks.is_empty());
+        let a = c.artists_of("QjrkrVmC-8M").unwrap();
+        println!("{a:?}");
+        assert!(!a.is_empty());
     }
 
     #[test]
