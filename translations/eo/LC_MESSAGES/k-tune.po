@@ -484,3 +484,9 @@ msgstr "Reprovi"
 
 msgid "ログイン画面を開く"
 msgstr "Malfermi la ensalutan ekranon"
+
+msgid "アーティストの曲を見る"
+msgstr "Vidi la kantojn de la artisto"
+
+msgid "すべて表示"
+msgstr "Montri ĉiujn"

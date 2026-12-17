@@ -484,3 +484,9 @@ msgstr "Try again"
 
 msgid "ログイン画面を開く"
 msgstr "Open the login screen"
+
+msgid "アーティストの曲を見る"
+msgstr "View the artist's songs"
+
+msgid "すべて表示"
+msgstr "Show all"

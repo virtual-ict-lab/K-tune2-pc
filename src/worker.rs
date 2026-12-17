@@ -39,6 +39,10 @@ pub enum ApiCmd {
     PlaylistEdit { browse_id: String, edits: Vec<crate::ytm::PlaylistEdit>, done: String },
     /// The user's playlists a song can be added to.
     AddOptions { video_id: String },
+    /// The artists of a song whose list entry did not link to them.
+    Artists { video_id: String },
+    /// Everything of a shelf of the artist page.
+    ShelfAll { req: u64, shelf: usize, more: (String, String) },
 }
 
 pub enum MpvMsg {
@@ -85,6 +89,8 @@ pub enum UiMsg {
     /// An edit was refused: the shown playlist may differ from YouTube Music now.
     PlaylistEditFailed { browse_id: String, msg: String },
     AddOptions { video_id: String, result: Result<Vec<(String, String)>, String> },
+    Artists { video_id: String, result: Result<Vec<(String, String)>, String> },
+    ShelfAll { req: u64, shelf: usize, result: Result<Vec<crate::ytm::HomeItem>, String> },
     Comments { video_id: String, result: Result<Vec<Comment>, String> },
     Thumb { target: ThumbTarget, url: String, buf: SharedPixelBuffer<Rgba8Pixel> },
     /// Not loaded: `failed` = download / decode error, otherwise skipped (row far away).
@@ -499,6 +505,14 @@ pub fn spawn(rx: Receiver<ApiCmd>, post: Poster) {
                             None => Err(tr!("ログインが必要です", "You need to log in", "يلزم تسجيل الدخول", "Vi devas ensaluti")),
                         };
                         post(UiMsg::AddOptions { video_id, result });
+                    }
+                    ApiCmd::Artists { video_id } => {
+                        let result = client.get_or_insert_with(Client::anonymous).artists_of(&video_id);
+                        post(UiMsg::Artists { video_id, result });
+                    }
+                    ApiCmd::ShelfAll { req, shelf, more } => {
+                        let result = client.get_or_insert_with(Client::anonymous).shelf_items(&more);
+                        post(UiMsg::ShelfAll { req, shelf, result });
                     }
                     ApiCmd::LoadLibrary => {
                         if let Some(c) = &client {

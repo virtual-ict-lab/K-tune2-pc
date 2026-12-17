@@ -24,11 +24,16 @@ export struct HomeCard {
     subtitle: string,
     thumb: image,
     song: bool,
+    // an artist: round picture
+    round: bool,
 }
 
 export struct HomeShelf {
     title: string,
     items: [HomeCard],
+    // there is more to show / everything is shown (as a grid)
+    more: bool,
+    all: bool,
 }
 
 export struct CommentItem {
@@ -122,6 +127,14 @@ export global AppState {
 
     // playlist page
     in-out property <string> pl-id;
+    // Artist page: overview with shelves, or (all) the list of all songs.
+    in-out property <bool> pl-artist;
+    in-out property <bool> pl-artist-all;
+    in-out property <string> pl-songs-title;
+    in-out property <[HomeShelf]> pl-shelves;
+    callback open-shelf-item(int, int);
+    callback open-shelf-more(int);
+    callback show-artist-songs();
     in-out property <string> pl-title;
     in-out property <string> pl-subtitle;
     in-out property <image> pl-thumb;
@@ -231,6 +244,15 @@ export global AppState {
     in-out property <int> menu-index;
     // Rust remembers what the menu was opened for: the list may change while it is open.
     callback menu-opened(int, int, int);
+    // Names for the "which artist?" menu (menu-kind 5).
+    in-out property <[string]> artist-names;
+    callback open-now-artist();
+    // (x, y): where the menu opens if the song has several artists.
+    public function now-artist-clicked(x: length, y: length) {
+        self.menu-x = x;
+        self.menu-y = y;
+        self.open-now-artist();
+    }
     in-out property <length> menu-x;
     in-out property <length> menu-y;
 
@@ -590,6 +612,20 @@ component Marquee inherits Rectangle {
     }
 }
 
+// Artist of the playing song: a click opens the artist's songs.
+component NowArtist inherits Text {
+    text: AppState.media-loading ? @tr("読み込み中…") : AppState.now-artist;
+    color: ta.has-hover && ta.enabled ? Theme.text : Theme.subtext;
+    overflow: elide;
+    ta := TouchArea {
+        enabled: AppState.has-media && AppState.now-artist != "";
+        mouse-cursor: pointer;
+        clicked => {
+            AppState.now-artist-clicked(root.absolute-position.x + min(root.width, 240px), root.absolute-position.y + root.height + 4px);
+        }
+    }
+}
+
 component SectionTitle inherits Text {
     font-size: 18px;
     font-weight: 700;
@@ -823,6 +859,8 @@ component Card inherits Rectangle {
     in property <string> title;
     in property <string> subtitle;
     in property <length> size: 150px;
+    in property <bool> round;
+    property <length> radius: root.round ? root.size / 2 : 6px;
     callback clicked();
     // Right click: window position of the pointer.
     callback menu(length, length);
@@ -830,12 +868,12 @@ component Card inherits Rectangle {
     height: root.size + 58px;
     VerticalLayout {
         spacing: 6px;
-        Art { width: root.size; height: root.size; border-radius: 6px; source: root.thumb; }
-        Text { text: root.title; color: Theme.text; font-size: 13px; font-weight: 600; overflow: elide; }
-        Text { text: root.subtitle; color: Theme.subtext; font-size: 12px; overflow: elide; }
+        Art { width: root.size; height: root.size; border-radius: root.radius; source: root.thumb; }
+        Text { text: root.title; color: Theme.text; font-size: 13px; font-weight: 600; overflow: elide; horizontal-alignment: root.round ? center : left; }
+        Text { text: root.subtitle; color: Theme.subtext; font-size: 12px; overflow: elide; horizontal-alignment: root.round ? center : left; }
     }
     Rectangle {
-        y: 0; height: root.size; border-radius: 6px;
+        y: 0; height: root.size; border-radius: root.radius;
         background: ta.has-hover ? Theme.hover : transparent;
     }
     ta := TouchArea {
@@ -849,6 +887,12 @@ component Card inherits Rectangle {
     }
 }
 
+component ShowAll inherits VerticalLayout {
+    callback clicked();
+    alignment: center;
+    PillButton { text: @tr("すべて表示"); has-icon: false; height: 30px; clicked => { root.clicked(); } }
+}
+
 // One row of cards that pages left/right with arrow buttons.
 component Shelf inherits VerticalLayout {
     in property <string> title;
@@ -857,10 +901,13 @@ component Shelf inherits VerticalLayout {
     property <length> step: root.card + 16px;
     property <int> per-page: max(1, floor((self.width + 16px) / root.step));
     property <int> offset: 0;
+    in property <bool> more;
+    callback more-clicked();
     spacing: 8px;
     HorizontalLayout {
         spacing: 4px;
         SectionTitle { text: root.title; horizontal-stretch: 1; overflow: elide; vertical-alignment: center; }
+        if root.more: ShowAll { clicked => { root.more-clicked(); } }
         IconButton {
             kind: IconKind.back; size: 32px;
             tint: root.offset > 0 ? Theme.text : Theme.surface2;
@@ -1029,6 +1076,109 @@ component PlaylistPage inherits Rectangle {
             loading: AppState.tracks-loading;
             empty-text: @tr("曲がありません");
         }
+    }
+}
+
+// Artist overview: the most popular songs, then albums, singles, videos, playlists, similar artists.
+component ArtistPage inherits Rectangle {
+    in property <bool> compact;
+    property <length> card: root.width < 500px ? 132px : 150px;
+    property <length> step: root.card + 16px;
+    property <length> row-step: root.card + 58px + 12px;
+    property <int> columns: max(1, floor((root.width - 16px) / root.step));
+    property <int> top: min(5, AppState.tracks.length);
+    Flickable {
+        width: root.width; height: root.height;
+        content-height: col.preferred-height;
+        col := VerticalLayout {
+            width: parent.width;
+            padding: 16px; spacing: 24px;
+            alignment: start;
+            HorizontalLayout {
+                spacing: 16px;
+                Art {
+                    width: root.compact ? 96px : 132px; height: self.width;
+                    border-radius: 8px; source: AppState.pl-thumb;
+                }
+                VerticalLayout {
+                    alignment: end; spacing: 6px; horizontal-stretch: 1;
+                    Text {
+                        text: AppState.pl-title; font-size: root.compact ? 18px : 24px; font-weight: 700;
+                        color: Theme.text; overflow: elide;
+                    }
+                    Text { text: AppState.pl-subtitle; font-size: 12px; color: Theme.subtext; overflow: elide; }
+                    Rectangle { height: 4px; }
+                    HorizontalLayout {
+                        spacing: 8px; alignment: start;
+                        PillButton { text: @tr("再生"); icon: IconKind.play; primary: true; clicked => { AppState.play-playlist(false); } }
+                        PillButton { text: @tr("シャッフル"); icon: IconKind.shuffle; clicked => { AppState.play-playlist(true); } }
+                        IconButton {
+                            kind: IconKind.pin; size: 36px;
+                            tint: AppState.pl-pinned ? Theme.accent : Theme.text;
+                            base: AppState.pl-pinned ? Theme.accent.with-alpha(0.2) : Theme.surface2;
+                            clicked => { AppState.toggle-pin(); }
+                        }
+                        IconButton {
+                            kind: IconKind.more; size: 36px; base: Theme.surface2;
+                            clicked => {
+                                AppState.open-menu(1, 0, -1,
+                                    self.absolute-position.x + self.width, self.absolute-position.y + self.height);
+                            }
+                        }
+                    }
+                }
+            }
+            if AppState.pl-songs-title != "" && root.top > 0: VerticalLayout {
+                spacing: 8px;
+                HorizontalLayout {
+                    SectionTitle { text: AppState.pl-songs-title; horizontal-stretch: 1; overflow: elide; vertical-alignment: center; }
+                    if AppState.tracks.length > root.top: ShowAll { clicked => { AppState.show-artist-songs(); } }
+                }
+                VerticalLayout {
+                    for i in root.top: TrackRow {
+                        item: AppState.tracks[i];
+                        index: i;
+                        list: 0;
+                        count: root.top;
+                        current: i == AppState.tracks-now;
+                        clicked => { AppState.play-track(0, i); }
+                    }
+                }
+            }
+            for s[si] in AppState.pl-shelves: VerticalLayout {
+                if !s.all: Shelf {
+                    title: s.title;
+                    count: s.items.length;
+                    card: root.card;
+                    more: s.more;
+                    more-clicked => { AppState.open-shelf-more(si); }
+                    for c[ci] in s.items: Card {
+                        size: root.card; thumb: c.thumb; title: c.title; subtitle: c.subtitle; round: c.round;
+                        clicked => { AppState.open-shelf-item(si, ci); }
+                        menu(x, y) => {
+                            if (c.song) { AppState.open-menu(0, 5, si * 1000 + ci, x + 240px, y); }
+                        }
+                    }
+                }
+                if s.all: VerticalLayout {
+                    spacing: 8px;
+                    SectionTitle { text: s.title; overflow: elide; }
+                    Rectangle {
+                        height: ceil(s.items.length / root.columns) * root.row-step;
+                        for c[ci] in s.items: Card {
+                            x: mod(ci, root.columns) * root.step;
+                            y: floor(ci / root.columns) * root.row-step;
+                            size: root.card; thumb: c.thumb; title: c.title; subtitle: c.subtitle; round: c.round;
+                            clicked => { AppState.open-shelf-item(si, ci); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if AppState.tracks.length == 0 && AppState.pl-shelves.length == 0: Text {
+        text: AppState.tracks-loading ? @tr("読み込み中…") : @tr("曲がありません");
+        color: Theme.subtext;
     }
 }
 
@@ -1562,9 +1712,14 @@ component NowPlaying inherits Rectangle {
                 text: AppState.now-title; font-size: 22px; font-weight: 700; text-color: Theme.text;
                 align: center;
             }
-            Text {
-                text: AppState.now-artist + (AppState.now-album != "" ? " • " + AppState.now-album : "");
-                font-size: 14px; color: Theme.subtext; horizontal-alignment: center; overflow: elide;
+            HorizontalLayout {
+                alignment: center;
+                // A long album name must not squeeze the artist away.
+                NowArtist { text: AppState.now-artist; font-size: 14px; min-width: min(self.preferred-width, 220px); }
+                if AppState.now-album != "": Text {
+                    text: " • " + AppState.now-album;
+                    font-size: 14px; color: Theme.subtext; overflow: elide;
+                }
             }
             Rectangle { height: 6px; }
             HorizontalLayout {
@@ -1764,9 +1919,9 @@ component PlayerBar inherits Rectangle {
                         text: AppState.has-media ? AppState.now-title : @tr("再生していません");
                         text-color: Theme.text; font-size: 14px; font-weight: 600;
                     }
-                    Text {
-                        text: AppState.media-loading ? @tr("読み込み中…") : AppState.now-artist;
-                        color: Theme.subtext; font-size: 12px; overflow: elide;
+                    HorizontalLayout {
+                        alignment: start;
+                        NowArtist { font-size: 12px; }
                     }
                 }
             }
@@ -1826,7 +1981,8 @@ component Pages inherits Rectangle {
     if AppState.page == 0: HomePage { show-recent: root.portrait; }
     if AppState.page == 1: SearchPage { }
     if AppState.page == 2: LibraryPage { }
-    if AppState.page == 3: PlaylistPage { compact: root.compact; }
+    if AppState.page == 3 && AppState.pl-artist && !AppState.pl-artist-all: ArtistPage { compact: root.compact; }
+    if AppState.page == 3 && (!AppState.pl-artist || AppState.pl-artist-all): PlaylistPage { compact: root.compact; }
     if AppState.page == 4: SettingsPage { }
     if AppState.page == 5: AccountsPage { }
 }
@@ -1996,9 +2152,9 @@ component FullPlayer inherits Rectangle {
                 text: AppState.now-title; font-size: 22px; font-weight: 700; text-color: Theme.text;
                 align: center;
             }
-            Text {
-                text: AppState.media-loading ? @tr("読み込み中…") : AppState.now-artist;
-                font-size: 15px; color: Theme.subtext; overflow: elide; horizontal-alignment: center;
+            HorizontalLayout {
+                alignment: center;
+                NowArtist { font-size: 15px; }
             }
         }
         VerticalLayout {
@@ -2227,15 +2383,16 @@ component MenuRow inherits Rectangle {
 component Menu inherits Rectangle {
     property <[string]> items:
         AppState.menu-kind == 0 ? (AppState.menu-list == 2
-            ? [@tr("次に再生"), @tr("再生キューに追加"), @tr("ダウンロード"), @tr("曲の情報"), @tr("プレイリストに追加"), @tr("キューから削除")]
+            ? [@tr("次に再生"), @tr("再生キューに追加"), @tr("ダウンロード"), @tr("曲の情報"), @tr("プレイリストに追加"), @tr("アーティストの曲を見る"), @tr("キューから削除")]
             : AppState.menu-list == 0 && AppState.pl-editable
-            ? [@tr("次に再生"), @tr("再生キューに追加"), @tr("ダウンロード"), @tr("曲の情報"), @tr("プレイリストに追加"), @tr("このプレイリストから削除")]
-            : [@tr("次に再生"), @tr("再生キューに追加"), @tr("ダウンロード"), @tr("曲の情報"), @tr("プレイリストに追加")]) :
+            ? [@tr("次に再生"), @tr("再生キューに追加"), @tr("ダウンロード"), @tr("曲の情報"), @tr("プレイリストに追加"), @tr("アーティストの曲を見る"), @tr("このプレイリストから削除")]
+            : [@tr("次に再生"), @tr("再生キューに追加"), @tr("ダウンロード"), @tr("曲の情報"), @tr("プレイリストに追加"), @tr("アーティストの曲を見る")]) :
         AppState.menu-kind == 1 ? (AppState.pl-editable
             ? [@tr("次に再生"), @tr("再生キューに追加"), @tr("再生キューに追加（シャッフル）"), @tr("並び替え"), @tr("プレイリストを削除")]
             : [@tr("次に再生"), @tr("再生キューに追加"), @tr("再生キューに追加（シャッフル）")]) :
         AppState.menu-kind == 2 ? [@tr("アカウントを追加"), @tr("アカウントの管理"), @tr("設定")] :
         AppState.menu-kind == 4 ? [@tr("オフ"), @tr("15 分"), @tr("30 分"), @tr("45 分"), @tr("1 時間"), @tr("2 時間"), @tr("この曲の終わりまで")] :
+        AppState.menu-kind == 5 ? AppState.artist-names :
         AppState.devices;
     property <length> w: AppState.menu-kind == 3 ? min(root.width - 16px, 340px) : 240px;
     property <length> h: min(root.height - 16px, root.items.length * 40px + 12px);

@@ -58,6 +58,8 @@ const LIST_NOW: i32 = 3;
 /// Menu "list" value for a song card on the home page; the index is shelf * HOME_STRIDE + card.
 const LIST_HOME: i32 = 4;
 const HOME_STRIDE: usize = 1000;
+/// The same for a song card on an artist page.
+const LIST_ARTIST: i32 = 5;
 
 const PROP_TIME: u64 = 1;
 const PROP_DURATION: u64 = 2;
@@ -128,6 +130,8 @@ struct State {
     /// 0 = YouTube Music's order, see `sort_tracks`.
     page_sort: i32,
     page_info: SavedPlaylist,
+    /// Artist overview: the songs are always in YouTube Music's order (most popular first).
+    page_overview: bool,
     /// Song waiting for "add to playlist" (picker / new playlist dialog) and the picker's choices.
     add_vid: String,
     add_options: Vec<(String, String)>,
@@ -152,6 +156,18 @@ struct State {
     streams: HashMap<(String, u8), (Stream, Instant)>,
     /// Pages the back button returns to (most recent last).
     history: Vec<i32>,
+    /// Playlist / artist pages the back button returns to.
+    page_back: Vec<BackPage>,
+    /// The shown artist page (default for playlists).
+    artist_page: ytm::PlaylistPage,
+    artist_rows: Rc<VecModel<HomeShelf>>,
+    /// Cards of each shelf, and the generation of their pictures.
+    artist_models: Vec<(u64, Rc<VecModel<HomeCard>>)>,
+    artist_gen: u64,
+    /// The artists offered in the "which artist?" menu.
+    artist_choices: Vec<(String, String)>,
+    /// Song whose artists are being looked up.
+    artist_wait: String,
     pending: HashSet<(String, u8)>,
     loudness: HashMap<String, Option<f64>>,
     loudness_req: HashSet<String>,
@@ -287,7 +303,7 @@ fn request_image(s: &mut State, url: String, size: u32, target: ThumbTarget) -> 
 fn thumb_size(target: &ThumbTarget) -> u32 {
     match target {
         ThumbTarget::Playlist { .. } | ThumbTarget::Recent { .. } => PLAYLIST_THUMB,
-        ThumbTarget::Home { .. } => HOME_THUMB,
+        ThumbTarget::Home { .. } | ThumbTarget::Artist { .. } => HOME_THUMB,
         ThumbTarget::Row { .. } => TRACK_THUMB,
         ThumbTarget::Art { .. } => ART_SIZE,
         ThumbTarget::Header { .. } => HEADER_THUMB,
@@ -1314,15 +1330,36 @@ fn mpv_cmd(args: &[&str]) {
     }
 }
 
+fn card_song(item: &ytm::HomeItem) -> Option<Track> {
+    match &item.target {
+        HomeTarget::Song(t) => Some(t.clone()),
+        HomeTarget::Browse(_) => None,
+    }
+}
+
+/// The cards of a shelf; their pictures are requested for `target(card index)`.
+fn card_model(s: &mut State, items: &[ytm::HomeItem], target: impl Fn(usize) -> ThumbTarget) -> Rc<VecModel<HomeCard>> {
+    let cards: Vec<HomeCard> = items
+        .iter()
+        .enumerate()
+        .map(|(i, it)| HomeCard {
+            title: it.title.as_str().into(),
+            subtitle: it.subtitle.as_str().into(),
+            thumb: thumb_or_request(s, &it.thumbs, HOME_THUMB, target(i)),
+            song: matches!(it.target, HomeTarget::Song(_)),
+            round: matches!(&it.target, HomeTarget::Browse(id) if is_artist(id)),
+        })
+        .collect();
+    Rc::new(VecModel::from(cards))
+}
+
 fn list_track(s: &State, list: i32, index: i32) -> Option<Track> {
     let i = usize::try_from(index).ok()?;
     match list {
         0 => s.page_tracks.get(i).cloned(),
         1 => s.results.get(i).cloned(),
-        LIST_HOME => match s.home.get(i / HOME_STRIDE).and_then(|sh| sh.get(i % HOME_STRIDE)) {
-            Some(ytm::HomeItem { target: HomeTarget::Song(t), .. }) => Some(t.clone()),
-            _ => None,
-        },
+        LIST_HOME => card_song(s.home.get(i / HOME_STRIDE)?.get(i % HOME_STRIDE)?),
+        LIST_ARTIST => card_song(s.artist_page.shelves.get(i / HOME_STRIDE)?.items.get(i % HOME_STRIDE)?),
         _ => s.q.get(i).map(|q| q.track.clone()),
     }
 }
@@ -1372,6 +1409,19 @@ fn nav_push(s: &mut State, from: i32, to: i32) {
 fn nav_back(ui: &AppWindow) {
     let g = ui.global::<AppState>();
     let cur = g.get_page();
+    if cur == 3 {
+        if g.get_pl_artist_all() {
+            g.set_np_open(false);
+            return show_artist_songs(ui, false);
+        }
+        if let Some(b) = with(|s| s.page_back.pop()) {
+            show_playlist(ui, &b.id, &b.title, b.page.is_none());
+            if let Some(page) = b.page {
+                handle(ui, UiMsg::Page { req: with(|s| s.page_req), browse_id: b.id, page });
+            }
+            return;
+        }
+    }
     let to = with(|s| {
         while let Some(p) = s.history.pop() {
             if p != cur {
@@ -1384,12 +1434,118 @@ fn nav_back(ui: &AppWindow) {
     g.set_page(to);
 }
 
-fn open_playlist(ui: &AppWindow, id: &str, title: &str) {
-    let g = ui.global::<AppState>();
-    let from = g.get_page();
-    if from != 3 {
-        with(|s| nav_push(s, from, 3));
+/// A page the back button returns to.
+struct BackPage {
+    id: String,
+    title: String,
+    /// Artist pages are kept, so going back to one is instant (playlists may have been edited).
+    page: Option<ytm::PlaylistPage>,
+}
+
+fn is_artist(browse_id: &str) -> bool {
+    browse_id.starts_with("UC")
+}
+
+fn open_artist(ui: &AppWindow, (name, id): &(String, String)) {
+    ui.global::<AppState>().set_full_player(false);
+    with(|s| s.artist_wait.clear());
+    open_linked(ui, id, name);
+}
+
+/// Opens a page linked from the shown one: the back button returns from it.
+fn open_linked(ui: &AppWindow, id: &str, title: &str) {
+    let on_page = ui.global::<AppState>().get_page() == 3;
+    let back = with(|s| {
+        let mut back = std::mem::take(&mut s.page_back);
+        if !on_page {
+            back.clear();
+        } else if s.page_info.id != id {
+            let page = std::mem::take(&mut s.artist_page);
+            let page = (!page.title.is_empty()).then_some(page);
+            back.push(BackPage { id: s.page_info.id.clone(), title: s.page_info.title.clone(), page });
+            if back.len() > 20 {
+                back.remove(0);
+            }
+        }
+        back
+    });
+    open_playlist(ui, id, title);
+    with(|s| s.page_back = back);
+}
+
+/// Artist page: all songs as a list (`all`), or the overview with the top five.
+fn show_artist_songs(ui: &AppWindow, all: bool) {
+    ui.global::<AppState>().set_pl_artist_all(all);
+    with(|s| s.page_overview = !all);
+    show_page_tracks(ui, false);
+}
+
+/// Shows the shelves of `artist_page`.
+fn show_shelves(ui: &AppWindow) {
+    let rows = with(|s| {
+        let shelves = std::mem::take(&mut s.artist_page.shelves);
+        s.artist_models = shelves.iter().map(|_| Default::default()).collect();
+        let rows: Vec<HomeShelf> = shelves.iter().enumerate().map(|(i, sh)| shelf_row(s, i, sh)).collect();
+        s.artist_page.shelves = shelves;
+        s.artist_rows = Rc::new(VecModel::from(rows));
+        s.artist_rows.clone()
+    });
+    ui.global::<AppState>().set_pl_shelves(ModelRc::from(rows));
+}
+
+fn shelf_row(s: &mut State, shelf: usize, sh: &ytm::HomeShelf) -> HomeShelf {
+    s.artist_gen += 1;
+    let gen = s.artist_gen;
+    let model = card_model(s, &sh.items, |index| ThumbTarget::Artist { gen, shelf, index });
+    s.artist_models[shelf] = (gen, model.clone());
+    HomeShelf { title: sh.title.as_str().into(), items: ModelRc::from(model), more: sh.more.is_some() && !sh.all, all: sh.all }
+}
+
+/// Opens the artist of a song; asks which one when there are several.
+fn go_to_artist(ui: &AppWindow, t: &Track) {
+    if t.artists.is_empty() {
+        with(|s| {
+            s.artist_wait = t.video_id.clone();
+            let _ = s.api.send(ApiCmd::Artists { video_id: t.video_id.clone() });
+        });
+        return;
     }
+    pick_artist(ui, t.artists.clone());
+}
+
+fn pick_artist(ui: &AppWindow, artists: Vec<(String, String)>) {
+    match artists.as_slice() {
+        [] => show_toast(ui, tr!("アーティストのページが見つかりません", "This artist has no page", "لا توجد صفحة لهذا الفنان", "Ĉi tiu artisto ne havas paĝon")),
+        [one] => open_artist(ui, one),
+        _ => {
+            let g = ui.global::<AppState>();
+            let names: Vec<SharedString> = artists.iter().map(|a| a.0.as_str().into()).collect();
+            g.set_artist_names(ModelRc::from(Rc::new(VecModel::from(names))));
+            with(|s| s.artist_choices = artists);
+            g.set_menu_kind(5);
+            g.set_menu_open(true);
+        }
+    }
+}
+
+fn open_playlist(ui: &AppWindow, id: &str, title: &str) {
+    let from = ui.global::<AppState>().get_page();
+    with(|s| {
+        s.page_back.clear();
+        if from != 3 {
+            nav_push(s, from, 3);
+        }
+    });
+    show_playlist(ui, id, title, true);
+}
+
+/// Shows the (still empty) page; `load` requests its contents.
+fn show_playlist(ui: &AppWindow, id: &str, title: &str, load: bool) {
+    let g = ui.global::<AppState>();
+    g.set_pl_artist(is_artist(id));
+    g.set_pl_artist_all(false);
+    g.set_pl_songs_title("".into());
+    g.set_pl_shelves(ModelRc::default());
     g.set_np_open(false);
     g.set_page(3);
     g.set_pl_id(id.into());
@@ -1404,8 +1560,13 @@ fn open_playlist(ui: &AppWindow, id: &str, title: &str) {
         s.page_orig.clear();
         s.page_editable = false;
         s.page_info = SavedPlaylist { id: id.into(), title: title.into(), ..Default::default() };
+        s.page_overview = is_artist(id);
+        s.artist_page = Default::default();
+        s.artist_models.clear();
         let model = set_list(s, LIST_TRACKS, vec![], vec![], false);
-        let _ = s.api.send(ApiCmd::LoadPlaylist { req: s.page_req, browse_id: id.to_string() });
+        if load {
+            let _ = s.api.send(ApiCmd::LoadPlaylist { req: s.page_req, browse_id: id.to_string() });
+        }
         (s.saved.is_pinned(id), model)
     });
     g.set_pl_pinned(pinned.0);
@@ -1443,7 +1604,7 @@ fn sort_tracks(tracks: &[Track], sort: i32) -> Vec<Track> {
 /// Shows `page_orig` in the current sort order.
 fn show_page_tracks(ui: &AppWindow, keep_scroll: bool) {
     let model = with(|s| {
-        s.page_tracks = sort_tracks(&s.page_orig, s.page_sort);
+        s.page_tracks = sort_tracks(&s.page_orig, if s.page_overview { 0 } else { s.page_sort });
         let items = s.page_tracks.iter().map(track_item).collect();
         let thumbs = s.page_tracks.iter().map(|t| t.thumbs.clone()).collect();
         set_list(s, LIST_TRACKS, items, thumbs, keep_scroll)
@@ -2004,6 +2165,39 @@ fn handle(ui: &AppWindow, msg: UiMsg) {
             });
             g.set_playlists(ModelRc::from(model));
         }
+        UiMsg::ShelfAll { req, shelf, result } => {
+            if with(|s| s.page_req != req) {
+                return;
+            }
+            let error = with(|s| {
+                let mut sh = s.artist_page.shelves.get(shelf)?.clone();
+                let error = match result {
+                    Ok(items) => {
+                        sh.add_all(items);
+                        None
+                    }
+                    Err(e) => Some(tr!("読み込みに失敗しました: {e}", "Could not load: {e}", "تعذّر التحميل: {e}", "Ne eblis ŝargi: {e}")),
+                };
+                let row = shelf_row(s, shelf, &sh);
+                s.artist_rows.set_row_data(shelf, row);
+                s.artist_page.shelves[shelf] = sh;
+                error
+            });
+            if let Some(e) = error {
+                show_toast(ui, e);
+            }
+        }
+        UiMsg::Artists { video_id, result } => {
+            // Only the last song asked for.
+            if with(|s| s.artist_wait != video_id) {
+                return;
+            }
+            with(|s| s.artist_wait.clear());
+            match result {
+                Ok(artists) => pick_artist(ui, artists),
+                Err(e) => show_toast(ui, e),
+            }
+        }
         UiMsg::Home(shelves) => {
             let models = with(|s| {
                 s.home_gen += 1;
@@ -2011,20 +2205,7 @@ fn handle(ui: &AppWindow, msg: UiMsg) {
                 s.home_models = shelves
                     .iter()
                     .enumerate()
-                    .map(|(si, sh)| {
-                        let cards: Vec<HomeCard> = sh
-                            .items
-                            .iter()
-                            .enumerate()
-                            .map(|(ci, it)| HomeCard {
-                                title: it.title.as_str().into(),
-                                subtitle: it.subtitle.as_str().into(),
-                                thumb: thumb_or_request(s, &it.thumbs, HOME_THUMB, ThumbTarget::Home { gen, shelf: si, index: ci }),
-                                song: matches!(it.target, HomeTarget::Song(_)),
-                            })
-                            .collect();
-                        Rc::new(VecModel::from(cards))
-                    })
+                    .map(|(shelf, sh)| card_model(s, &sh.items, |index| ThumbTarget::Home { gen, shelf, index }))
                     .collect();
                 s.home = shelves.iter().map(|sh| sh.items.clone()).collect();
                 s.home_models.clone()
@@ -2032,7 +2213,7 @@ fn handle(ui: &AppWindow, msg: UiMsg) {
             let rows: Vec<HomeShelf> = shelves
                 .iter()
                 .zip(models)
-                .map(|(sh, m)| HomeShelf { title: sh.title.as_str().into(), items: ModelRc::from(m) })
+                .map(|(sh, m)| HomeShelf { title: sh.title.as_str().into(), items: ModelRc::from(m), ..Default::default() })
                 .collect();
             g.set_home(ModelRc::from(Rc::new(VecModel::from(rows))));
             g.set_home_loading(false);
@@ -2055,7 +2236,7 @@ fn handle(ui: &AppWindow, msg: UiMsg) {
             let (model, header) = with(|s| {
                 s.page_orig = page.tracks.clone();
                 s.page_editable = page.editable;
-                s.page_tracks = sort_tracks(&s.page_orig, s.page_sort);
+                s.page_tracks = sort_tracks(&s.page_orig, if s.page_overview { 0 } else { s.page_sort });
                 let items = s.page_tracks.iter().map(track_item).collect();
                 let thumbs = s.page_tracks.iter().map(|t| t.thumbs.clone()).collect();
                 let model = set_list(s, LIST_TRACKS, items, thumbs, reload);
@@ -2088,6 +2269,11 @@ fn handle(ui: &AppWindow, msg: UiMsg) {
             g.set_pl_subtitle(subtitle.into());
             g.set_pl_thumb(header);
             g.set_tracks_loading(false);
+            if is_artist(&browse_id) {
+                g.set_pl_songs_title(page.songs_title.as_str().into());
+                with(|s| s.artist_page = page);
+                show_shelves(ui);
+            }
             with(|s| {
                 let info = s.page_info.clone();
                 s.saved.add_recent(info);
@@ -2323,6 +2509,14 @@ fn apply_thumb(ui: &AppWindow, target: ThumbTarget, img: Image) {
                         row.thumb = img;
                         m.set_row_data(index, row);
                     }
+                }
+            }
+        }),
+        ThumbTarget::Artist { gen, shelf, index } => with(|s| {
+            if let Some((_, m)) = s.artist_models.get(shelf).filter(|m| m.0 == gen) {
+                if let Some(mut row) = m.row_data(index) {
+                    row.thumb = img;
+                    m.set_row_data(index, row);
                 }
             }
         }),
@@ -2823,6 +3017,7 @@ fn main() {
             page_editable: false,
             page_sort: pl_sort,
             page_info: SavedPlaylist::default(),
+            page_overview: false,
             add_vid: String::new(),
             add_options: Vec::new(),
             page_req: 0,
@@ -2839,6 +3034,13 @@ fn main() {
             radio_wait: false,
             streams: HashMap::new(),
             history: Vec::new(),
+            page_back: Vec::new(),
+            artist_page: Default::default(),
+            artist_rows: Default::default(),
+            artist_models: Vec::new(),
+            artist_gen: 0,
+            artist_choices: Vec::new(),
+            artist_wait: String::new(),
             pending: HashSet::new(),
             loudness: HashMap::new(),
             loudness_req: HashSet::new(),
@@ -2933,6 +3135,35 @@ fn main() {
     });
 
     let w = ui.as_weak();
+    g.on_open_shelf_item(move |si, ci| {
+        let ui = w.unwrap();
+        let item = with(|s| s.artist_page.shelves.get(si as usize).and_then(|sh| sh.items.get(ci as usize)).cloned());
+        match item.map(|i| (i.title, i.target)) {
+            Some((title, HomeTarget::Browse(id))) => open_linked(&ui, &id, &title),
+            Some((_, HomeTarget::Song(t))) => play_tracks(&ui, vec![t]),
+            None => {}
+        }
+    });
+    let w = ui.as_weak();
+    g.on_open_shelf_more(move |si| {
+        let shelf = si.max(0) as usize;
+        let Some((title, more)) = with(|s| s.artist_page.shelves.get(shelf).and_then(|sh| Some((sh.title.clone(), sh.more.clone()?)))) else { return };
+        if more.0.starts_with("VL") {
+            return open_linked(&w.unwrap(), &more.0, &title);
+        }
+        with(|s| {
+            // Not twice: the button comes back if loading fails.
+            if let Some(mut row) = s.artist_rows.row_data(shelf) {
+                row.more = false;
+                s.artist_rows.set_row_data(shelf, row);
+            }
+            let _ = s.api.send(ApiCmd::ShelfAll { req: s.page_req, shelf, more });
+        });
+    });
+    let w = ui.as_weak();
+    g.on_show_artist_songs(move || show_artist_songs(&w.unwrap(), true));
+
+    let w = ui.as_weak();
     g.on_search(move |q| {
         let q = q.trim().to_string();
         if q.is_empty() {
@@ -2999,6 +3230,13 @@ fn main() {
         show_toast(&ui, if pinned { tr!("ピン留めしました", "Pinned", "تم التثبيت", "Fiksita") } else { tr!("ピン留めを解除しました", "Unpinned", "أُلغي التثبيت", "Malfiksita") });
     });
 
+    let w = ui.as_weak();
+    g.on_open_now_artist(move || {
+        if let Some(t) = with(|s| current_track(s).cloned()) {
+            go_to_artist(&w.unwrap(), &t);
+        }
+    });
+
     g.on_menu_opened(move |kind, list, index| {
         with(|s| {
             s.menu_target = None;
@@ -3036,12 +3274,13 @@ fn main() {
                         g.set_info_open(true);
                     }
                     4 => open_add_picker(&ui, &t),
-                    5 if list == LIST_QUEUE as i32 => {
+                    5 => go_to_artist(&ui, &t),
+                    6 if list == LIST_QUEUE as i32 => {
                         if let Some(i) = uid.and_then(|u| with(|s| s.q.index_of(u))) {
                             queue_remove(&ui, i);
                         }
                     }
-                    5 if list == LIST_TRACKS as i32 => playlist_remove(&ui, &t),
+                    6 if list == LIST_TRACKS as i32 => playlist_remove(&ui, &t),
                     _ => {}
                 }
             }
@@ -3079,6 +3318,11 @@ fn main() {
             },
             3 => set_device(&ui, action as usize),
             4 => set_sleep(&ui, action.max(0) as usize, true),
+            5 => {
+                if let Some(a) = with(|s| s.artist_choices.get(action.max(0) as usize).cloned()) {
+                    open_artist(&ui, &a);
+                }
+            }
             _ => {}
         }
     });
