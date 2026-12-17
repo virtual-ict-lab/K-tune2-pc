@@ -1276,6 +1276,32 @@ fn play_next(ui: &AppWindow) {
     }
 }
 
+/// The queue ended and "after the last song" is "stop" (not repeat / similar songs).
+fn stop_rewinds(s: &State) -> bool {
+    s.saved.settings.end_action == 0 && !s.q.is_empty()
+}
+
+/// Stops with queue entry `idx` shown at 0:00; the play button starts it.
+fn stop_at(ui: &AppWindow, idx: usize) {
+    with(|s| {
+        let idx = idx.min(s.q.len().saturating_sub(1));
+        if let Some(m) = &s.mpv {
+            let _ = m.command(&["stop"]);
+        }
+        // Nothing loaded in mpv: the play button then starts `idx` (see toggle_pause).
+        s.entries.clear();
+        s.waiting = None;
+        s.position = 0.0;
+        s.q.now = Some(idx);
+        // Have its stream ready, so it starts quickly.
+        ensure_resolving(s, idx, false);
+    });
+    refresh_now(ui);
+    let g = ui.global::<AppState>();
+    g.set_position(0.0);
+    g.set_position_text("0:00".into());
+}
+
 fn mpv_cmd(args: &[&str]) {
     if let Some(m) = with(|s| s.mpv.clone()) {
         let _ = m.command(args);
@@ -2442,13 +2468,9 @@ fn handle_mpv(ui: &AppWindow, m: MpvMsg) {
             if reason == 0 && with(|s| s.sleep_track) {
                 // Sleep timer "until the end of this song": stop here, with the next song
                 // ready to start from the play button.
-                with(|s| {
-                    if let Some(n) = next_index(s) {
-                        s.q.now = Some(n);
-                    }
-                });
+                let at = with(|s| next_index(s).or_else(|| stop_rewinds(s).then_some(0))).unwrap_or(now);
                 set_sleep(ui, 0, false);
-                refresh_now(ui);
+                stop_at(ui, at);
                 show_toast(ui, tr!("スリープタイマーで停止しました", "Stopped by the sleep timer", "أُوقِف بواسطة مؤقت النوم", "Haltigita de la dormtempigilo"));
                 return;
             }
@@ -2458,7 +2480,12 @@ fn handle_mpv(ui: &AppWindow, m: MpvMsg) {
                 if reason == 4 {
                     show_toast(ui, tr!("再生できなかったため次の曲へ進みます", "Could not play this song; skipping to the next one", "تعذّر تشغيل هذه الأغنية؛ الانتقال إلى التالية", "Ne eblis ludi ĉi tiun kanton; saltas al la sekva"));
                 }
-                play_next(ui);
+                if with(|s| next_index(s).is_none() && stop_rewinds(s)) {
+                    // End of the queue with "stop": back to the first song, ready to play.
+                    stop_at(ui, 0);
+                } else {
+                    play_next(ui);
+                }
             }
         }
     }
