@@ -470,6 +470,11 @@ fn enabled_ids(list: &[store::SourcePref]) -> Vec<String> {
     list.iter().filter(|s| s.enabled).map(|s| s.id.clone()).collect()
 }
 
+/// What the resolver tries, in order.
+fn stream_ids(st: &store::Settings) -> Vec<String> {
+    if st.play_as_is { vec![resolver::AS_IS.into()] } else { enabled_ids(&st.stream_sources) }
+}
+
 /// Brings the saved source lists in line with what exists (new providers, installed or
 /// removed add-ons) and hands the stream order to the resolver.
 fn sync_sources(s: &mut State) {
@@ -478,7 +483,7 @@ fn sync_sources(s: &mut State) {
     let st = &mut s.saved.settings;
     st.stream_sources = store::merge_sources(&st.stream_sources, &known);
     st.lyric_sources = store::merge_sources(&st.lyric_sources, &store::default_lyric_sources());
-    s.resolver.set_sources(enabled_ids(&s.saved.settings.stream_sources));
+    s.resolver.set_sources(stream_ids(&s.saved.settings));
 }
 
 fn push_sources(ui: &AppWindow) {
@@ -928,6 +933,7 @@ fn push_settings(ui: &AppWindow) {
     g.set_discord(st.discord);
     g.set_close_to_tray(st.close_to_tray);
     g.set_prefer_synced(st.prefer_synced);
+    g.set_play_as_is(st.play_as_is);
     g.set_check_updates(st.check_updates);
     g.set_language_mode(st.language.clamp(0, 4));
     g.set_app_version(update::CURRENT.into());
@@ -1274,6 +1280,32 @@ fn play_next(ui: &AppWindow) {
         None if autoplay_pending => with(|s| s.radio_wait = true),
         None => {}
     }
+}
+
+/// The queue ended and "after the last song" is "stop" (not repeat / similar songs).
+fn stop_rewinds(s: &State) -> bool {
+    s.saved.settings.end_action == 0 && !s.q.is_empty()
+}
+
+/// Stops with queue entry `idx` shown at 0:00; the play button starts it.
+fn stop_at(ui: &AppWindow, idx: usize) {
+    with(|s| {
+        let idx = idx.min(s.q.len().saturating_sub(1));
+        if let Some(m) = &s.mpv {
+            let _ = m.command(&["stop"]);
+        }
+        // Nothing loaded in mpv: the play button then starts `idx` (see toggle_pause).
+        s.entries.clear();
+        s.waiting = None;
+        s.position = 0.0;
+        s.q.now = Some(idx);
+        // Have its stream ready, so it starts quickly.
+        ensure_resolving(s, idx, false);
+    });
+    refresh_now(ui);
+    let g = ui.global::<AppState>();
+    g.set_position(0.0);
+    g.set_position_text("0:00".into());
 }
 
 fn mpv_cmd(args: &[&str]) {
@@ -1896,12 +1928,17 @@ fn account_photo(s: &mut State, url: &str, target: ThumbTarget) -> Image {
 fn handle(ui: &AppWindow, msg: UiMsg) {
     let g = ui.global::<AppState>();
     match msg {
-        UiMsg::NeedLogin { msg, accounts } => {
+        // Offline: wait on the start screen (the API thread keeps trying) instead of asking
+        // for a login that is still valid.
+        msg @ (UiMsg::NeedLogin { .. } | UiMsg::Offline { .. }) => {
+            let offline = matches!(msg, UiMsg::Offline { .. });
+            let (UiMsg::NeedLogin { msg, accounts } | UiMsg::Offline { msg, accounts }) = msg else { return };
             set_accounts(ui, &accounts);
             if g.get_logged_in() {
                 stop_playback(ui);
             }
-            g.set_checking(false);
+            g.set_checking(offline);
+            g.set_offline(offline);
             g.set_logged_in(false);
             g.set_adding_account(false);
             g.set_busy(false);
@@ -2442,13 +2479,9 @@ fn handle_mpv(ui: &AppWindow, m: MpvMsg) {
             if reason == 0 && with(|s| s.sleep_track) {
                 // Sleep timer "until the end of this song": stop here, with the next song
                 // ready to start from the play button.
-                with(|s| {
-                    if let Some(n) = next_index(s) {
-                        s.q.now = Some(n);
-                    }
-                });
+                let at = with(|s| next_index(s).or_else(|| stop_rewinds(s).then_some(0))).unwrap_or(now);
                 set_sleep(ui, 0, false);
-                refresh_now(ui);
+                stop_at(ui, at);
                 show_toast(ui, tr!("スリープタイマーで停止しました", "Stopped by the sleep timer", "أُوقِف بواسطة مؤقت النوم", "Haltigita de la dormtempigilo"));
                 return;
             }
@@ -2458,7 +2491,12 @@ fn handle_mpv(ui: &AppWindow, m: MpvMsg) {
                 if reason == 4 {
                     show_toast(ui, tr!("再生できなかったため次の曲へ進みます", "Could not play this song; skipping to the next one", "تعذّر تشغيل هذه الأغنية؛ الانتقال إلى التالية", "Ne eblis ludi ĉi tiun kanton; saltas al la sekva"));
                 }
-                play_next(ui);
+                if with(|s| next_index(s).is_none() && stop_rewinds(s)) {
+                    // End of the queue with "stop": back to the first song, ready to play.
+                    stop_at(ui, 0);
+                } else {
+                    play_next(ui);
+                }
             }
         }
     }
@@ -2866,6 +2904,12 @@ fn main() {
         g.set_status("".into());
     });
     g.on_switch_account(move |id| send(ApiCmd::SwitchAccount(id.to_string())));
+    let w = ui.as_weak();
+    g.on_retry_login(move || {
+        w.unwrap().global::<AppState>().set_offline(false);
+        send(ApiCmd::RetryLogin);
+    });
+    g.on_show_login(move || send(ApiCmd::ShowLogin));
     g.on_remove_account(move |id| send(ApiCmd::RemoveAccount(id.to_string())));
     let w = ui.as_weak();
     g.on_refresh(move || {
@@ -3273,6 +3317,22 @@ fn main() {
             }
         });
         sources_changed(&w.unwrap(), kind);
+    });
+    let w = ui.as_weak();
+    g.on_set_play_as_is(move |on| {
+        let ui = w.unwrap();
+        with(|s| {
+            s.saved.settings.play_as_is = on;
+            // The prefetched next song may be the other version: load it again.
+            if let Some(m) = s.mpv.clone() {
+                while s.entries.len() > 1 {
+                    let _ = m.command(&["playlist-remove", "1"]);
+                    s.entries.pop();
+                }
+            }
+        });
+        sources_changed(&ui, 0);
+        with(sync_next);
     });
     let w = ui.as_weak();
     g.on_open_addons_folder(move || {

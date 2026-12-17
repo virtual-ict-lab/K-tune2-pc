@@ -51,6 +51,8 @@ pub struct Settings {
     pub close_to_tray: bool,
     /// Where streams come from, in priority order: "ytm", "mv", "addon:<name>".
     pub stream_sources: Vec<SourcePref>,
+    /// Play exactly the registered video / song: no other version, `stream_sources` unused.
+    pub play_as_is: bool,
     /// Where lyrics come from, in priority order: "lrclib", "ytm", "lrcred", "kugou".
     pub lyric_sources: Vec<SourcePref>,
     /// Use synced lyrics from a lower-priority provider rather than plain ones.
@@ -130,6 +132,7 @@ impl Default for Settings {
             discord: true,
             close_to_tray: true,
             stream_sources: default_stream_sources(),
+            play_as_is: false,
             lyric_sources: default_lyric_sources(),
             prefer_synced: true,
             theme: 0,

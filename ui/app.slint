@@ -99,6 +99,8 @@ export global Theme {
 export global AppState {
     // auth / accounts
     in-out property <bool> checking: true;
+    // While checking: YouTube Music could not be reached, trying again soon.
+    in-out property <bool> offline: false;
     in-out property <bool> logged-in: false;
     in-out property <bool> adding-account: false;
     in-out property <bool> busy: false;
@@ -219,6 +221,8 @@ export global AppState {
     in-out property <[SourceItem]> stream-sources;
     in-out property <[SourceItem]> lyric-sources;
     in-out property <bool> prefer-synced: true;
+    // play the registered version itself; the source list is not used
+    in-out property <bool> play-as-is;
 
     // popup menu
     in-out property <bool> menu-open: false;
@@ -249,6 +253,8 @@ export global AppState {
     callback cancel-web-login();
     in-out property <bool> web-login;
     callback switch-account(string);
+    callback retry-login();
+    callback show-login();
     callback remove-account(string);
     callback refresh();
     callback open-playlist(string, string);
@@ -286,6 +292,7 @@ export global AppState {
     // kind: 0 = stream sources, 1 = lyric sources
     callback source-move(int, int, int);
     callback source-toggle(int, int, bool);
+    callback set-play-as-is(bool);
     callback open-addons-folder();
     // appearance: 0 system, 1 dark, 2 light
     in-out property <int> theme-mode: 0;
@@ -1199,12 +1206,17 @@ component SettingsPage inherits Rectangle {
             }
             Rectangle { height: 8px; }
             SectionTitle { text: @tr("曲の取得元"); font-size: 15px; color: Theme.accent; }
-            Text {
+            SettingRow {
+                title: @tr("登録されている音源をそのまま流す");
+                note: @tr("プレイリストなどに登録されている曲や動画を、公式音源や MV など別のバージョンに差し替えずに再生します。オンの間は取得元の優先順位とアドオンを使いません。次に読み込む曲から反映されます。");
+                Switch { checked <=> AppState.play-as-is; toggled => { AppState.set-play-as-is(self.checked); } }
+            }
+            if !AppState.play-as-is: Text {
                 text: @tr("上から順に試し、最初に取得できた音源を再生します。オフにした取得元は使いません。");
                 color: Theme.subtext; font-size: 12px; wrap: word-wrap;
             }
-            SourceList { model: AppState.stream-sources; kind: 0; }
-            HorizontalLayout {
+            if !AppState.play-as-is: SourceList { model: AppState.stream-sources; kind: 0; }
+            if !AppState.play-as-is: HorizontalLayout {
                 spacing: 8px;
                 Text {
                     text: @tr("アドオン：設定フォルダの addons に JSON を置くと追加されます（書式は README を参照）。");
@@ -2428,7 +2440,20 @@ export component AppWindow inherits Window {
     init => { Palette.color-scheme = Theme.dark ? ColorScheme.dark : ColorScheme.light; }
     changed dark => { Palette.color-scheme = Theme.dark ? ColorScheme.dark : ColorScheme.light; }
 
-    if AppState.checking: Text { text: @tr("起動中…"); color: Theme.subtext; }
+    if AppState.checking && !AppState.offline: Text { text: @tr("起動中…"); color: Theme.subtext; }
+    if AppState.checking && AppState.offline: VerticalLayout {
+        width: min(440px, root.width - 32px);
+        spacing: 12px;
+        alignment: center;
+        Text { text: @tr("YouTube Music に接続できません"); color: Theme.text; font-size: 20px; font-weight: 700; horizontal-alignment: center; wrap: word-wrap; }
+        Text { text: @tr("ログイン情報は保存されています。つながると自動で続行します。"); color: Theme.subtext; horizontal-alignment: center; wrap: word-wrap; }
+        HorizontalLayout {
+            alignment: center; spacing: 8px;
+            Button { text: @tr("再試行"); primary: true; clicked => { AppState.retry-login(); } }
+            Button { text: @tr("ログイン画面を開く"); clicked => { AppState.show-login(); } }
+        }
+        Text { text: AppState.status; color: Theme.subtext; font-size: 11px; horizontal-alignment: center; wrap: word-wrap; }
+    }
     if AppState.logged-in && !root.portrait && !AppState.adding-account: DesktopView {
         x: 0; y: 0; width: root.width; height: root.height;
         compact: root.width < 900px;

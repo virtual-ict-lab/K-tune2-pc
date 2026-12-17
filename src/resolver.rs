@@ -7,7 +7,8 @@
 //! yt-dlp skips the manifests we don't use.
 //!
 //! Sources are tried in the user's order: the official audio on YouTube Music, the audio of
-//! the music video on YouTube, or an add-on (see addons.rs).
+//! the music video on YouTube, or an add-on (see addons.rs). With "play as registered" the
+//! only source is `AS_IS`: the entry's own video id, never another version.
 
 use crate::addons::{self, Addon};
 use crate::auth::{config_dir, cookie_path};
@@ -38,6 +39,9 @@ pub struct SongRef {
     /// Some(true) = official audio track, Some(false) = video, None = unknown.
     pub audio: Option<bool>,
 }
+
+/// Source id of "play as registered" (not in the user's source list).
+pub const AS_IS: &str = "as-is";
 
 type Key = (String, u8);
 type Job = (Key, SongRef);
@@ -142,14 +146,21 @@ impl Resolver {
 
 fn run_job(shared: &Shared, job: Job, tag: &str) {
     let ((video_id, quality), song) = job;
-    let (ids, addons) = shared.sources.lock().unwrap().clone();
-    let result = resolve_song(&song, quality, tag, &ids, &addons);
+    let result = loop {
+        let (ids, addons) = shared.sources.lock().unwrap().clone();
+        let result = resolve_song(&song, quality, tag, &ids, &addons);
+        // The sources were changed meanwhile: this may be the wrong version of the song.
+        if shared.sources.lock().unwrap().0 == ids {
+            break result;
+        }
+    };
     shared.queue.lock().unwrap().running.remove(&(video_id.clone(), quality));
     (shared.post)(UiMsg::Resolved { video_id, quality, result });
 }
 
 pub fn source_name(id: &str) -> String {
     match id {
+        AS_IS => tr!("登録されている音源", "Registered audio", "الصوت المسجَّل", "Registrita sono"),
         "ytm" => tr!("YouTube Music の公式音源", "Official YouTube Music audio", "الصوت الرسمي من YouTube Music", "Oficiala sono de YouTube Music").into(),
         "mv" => tr!("YouTube の MV の音声", "Audio of the YouTube music video", "صوت الفيديو الموسيقي على YouTube", "Sono de la muzikvideo en YouTube").into(),
         a => addons::list().into_iter().find(|x| x.id == a).map(|x| tr!("アドオン: {}", "Add-on: {}", "إضافة: {}", "Aldonaĵo: {}", x.name)).unwrap_or_else(|| a.to_string()),
@@ -161,6 +172,10 @@ fn resolve_song(song: &SongRef, quality: u8, tag: &str, ids: &[String], addons: 
     let mut errors = Vec::new();
     for id in ids {
         let r = match id.as_str() {
+            AS_IS => resolve(&song.video_id, quality, tag).map(|mut s| {
+                s.source = source_name(id);
+                s
+            }),
             "ytm" | "mv" => {
                 let want_audio = id == "ytm";
                 // Use the song itself when it already is the wanted kind (or unknown, for

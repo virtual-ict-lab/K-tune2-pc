@@ -466,3 +466,21 @@ msgstr "Dormtempigilo"
 
 msgid "スリープタイマー: {}"
 msgstr "Dormtempigilo: {}"
+
+msgid "登録されている音源をそのまま流す"
+msgstr "Ludi la registritan sonon senŝanĝe"
+
+msgid "プレイリストなどに登録されている曲や動画を、公式音源や MV など別のバージョンに差し替えずに再生します。オンの間は取得元の優先順位とアドオンを使いません。次に読み込む曲から反映されます。"
+msgstr "Ludas ĝuste la kanton aŭ videon en la ludlisto ktp., sen ŝanĝi al alia versio kiel la oficiala sono aŭ la muzikvideo. Dum ĝi estas ŝaltita, la ordo de fontoj kaj aldonaĵoj ne estas uzataj. Validas ekde la sekva ŝargita kanto."
+
+msgid "YouTube Music に接続できません"
+msgstr "Ne eblas atingi YouTube Music"
+
+msgid "ログイン情報は保存されています。つながると自動で続行します。"
+msgstr "Via ensaluto estas konservita. K-tune daŭrigos aŭtomate post konektiĝo."
+
+msgid "再試行"
+msgstr "Reprovi"
+
+msgid "ログイン画面を開く"
+msgstr "Malfermi la ensalutan ekranon"
