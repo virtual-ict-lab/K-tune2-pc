@@ -472,3 +472,15 @@ msgstr "Play the registered audio as is"
 
 msgid "プレイリストなどに登録されている曲や動画を、公式音源や MV など別のバージョンに差し替えずに再生します。オンの間は取得元の優先順位とアドオンを使いません。次に読み込む曲から反映されます。"
 msgstr "Plays the exact song or video in the playlist etc., without switching to another version such as the official audio or the music video. While on, the source order and add-ons are not used. Applies from the next song loaded."
+
+msgid "YouTube Music に接続できません"
+msgstr "Cannot reach YouTube Music"
+
+msgid "ログイン情報は保存されています。つながると自動で続行します。"
+msgstr "Your login is saved. K-tune continues automatically once it is connected."
+
+msgid "再試行"
+msgstr "Try again"
+
+msgid "ログイン画面を開く"
+msgstr "Open the login screen"

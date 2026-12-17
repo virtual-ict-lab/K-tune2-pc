@@ -309,6 +309,23 @@ pub struct Client {
     sapisid: String,
 }
 
+/// Why a request failed.
+#[derive(Debug)]
+pub enum ApiError {
+    /// YouTube answered that the cookies are not logged in (any more).
+    LoggedOut(String),
+    /// Everything else (no network, server trouble, …): says nothing about the login.
+    Other(String),
+}
+
+impl From<ApiError> for String {
+    fn from(e: ApiError) -> String {
+        match e {
+            ApiError::LoggedOut(m) | ApiError::Other(m) => m,
+        }
+    }
+}
+
 enum Cont {
     /// Legacy `nextContinuationData` – sent as query parameters.
     Next(String),
@@ -335,7 +352,11 @@ impl Client {
         Client { agent, cookie: String::new(), sapisid: String::new() }
     }
 
-    fn post(&self, endpoint: &str, mut body: Value, extra_query: &str) -> Result<Value, String> {
+    fn post(&self, endpoint: &str, body: Value, extra_query: &str) -> Result<Value, String> {
+        Ok(self.request(endpoint, body, extra_query)?)
+    }
+
+    fn request(&self, endpoint: &str, mut body: Value, extra_query: &str) -> Result<Value, ApiError> {
         body["context"] = context();
         let url = format!("{BASE}{endpoint}?alt=json&prettyPrint=false{extra_query}");
         let mut req = self
@@ -355,23 +376,23 @@ impl Client {
         }
         let res = req.send_json(body);
         match res {
-            Ok(r) => r.into_json::<Value>().map_err(|e| tr!("応答を解析できません: {e}", "Could not parse the response: {e}", "تعذّر تحليل الاستجابة: {e}", "Ne eblas analizi la respondon: {e}")),
+            Ok(r) => r.into_json::<Value>().map_err(|e| ApiError::Other(tr!("応答を解析できません: {e}", "Could not parse the response: {e}", "تعذّر تحليل الاستجابة: {e}", "Ne eblas analizi la respondon: {e}"))),
             Err(ureq::Error::Status(401 | 403, _)) => {
-                Err(tr!("認証に失敗しました。Cookie が無効か期限切れです。再ログインしてください。", "Authentication failed. The cookie is invalid or expired; please log in again.", "فشلت المصادقة. ملف تعريف الارتباط غير صالح أو منتهي الصلاحية؛ يُرجى تسجيل الدخول مجددًا.", "Aŭtentigo malsukcesis. La kuketo estas nevalida aŭ eksvalidiĝis; bonvolu ensaluti denove.").into())
+                Err(ApiError::LoggedOut(tr!("認証に失敗しました。Cookie が無効か期限切れです。再ログインしてください。", "Authentication failed. The cookie is invalid or expired; please log in again.", "فشلت المصادقة. ملف تعريف الارتباط غير صالح أو منتهي الصلاحية؛ يُرجى تسجيل الدخول مجددًا.", "Aŭtentigo malsukcesis. La kuketo estas nevalida aŭ eksvalidiĝis; bonvolu ensaluti denove.").into()))
             }
             Err(ureq::Error::Status(code, r)) => {
                 let body: String = r.into_string().unwrap_or_default().chars().take(160).collect();
-                Err(format!("HTTP {code}: {body}"))
+                Err(ApiError::Other(format!("HTTP {code}: {body}")))
             }
-            Err(e) => Err(tr!("通信エラー: {e}", "Network error: {e}", "خطأ في الشبكة: {e}", "Reta eraro: {e}")),
+            Err(e) => Err(ApiError::Other(tr!("通信エラー: {e}", "Network error: {e}", "خطأ في الشبكة: {e}", "Reta eraro: {e}"))),
         }
     }
 
     /// Returns the account display name and photo URL; fails when the cookies are not logged in.
-    pub fn account_info(&self) -> Result<(String, String), String> {
-        let v = self.post("account/account_menu", json!({}), "")?;
+    pub fn account_info(&self) -> Result<(String, String), ApiError> {
+        let v = self.request("account/account_menu", json!({}), "")?;
         let hdr = find_key(&v, "activeAccountHeaderRenderer")
-            .ok_or(tr!("ログインできませんでした（Cookie が無効か期限切れです）。", "Could not log in (the cookie is invalid or expired).", "تعذّر تسجيل الدخول (ملف تعريف الارتباط غير صالح أو منتهي الصلاحية).", "Ne eblis ensaluti (la kuketo estas nevalida aŭ eksvalidiĝis)."))?;
+            .ok_or_else(|| ApiError::LoggedOut(tr!("ログインできませんでした（Cookie が無効か期限切れです）。", "Could not log in (the cookie is invalid or expired).", "تعذّر تسجيل الدخول (ملف تعريف الارتباط غير صالح أو منتهي الصلاحية).", "Ne eblis ensaluti (la kuketo estas nevalida aŭ eksvalidiĝis).").into()))?;
         let name = runs_text(&hdr["accountName"]);
         let photo = hdr["accountPhoto"]["thumbnails"]
             .as_array()

@@ -4,15 +4,20 @@ use crate::auth::{config_dir, CookieJar};
 use crate::store::{account_cookie_path, new_id, Account, Accounts};
 use crate::resolver::Stream;
 use crate::thumbs::ThumbTarget;
-use crate::ytm::{Client, HomeShelf, Playlist, PlaylistPage, Track};
+use crate::ytm::{ApiError, Client, HomeShelf, Playlist, PlaylistPage, Track};
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 pub enum ApiCmd {
     Init,
+    /// Try the saved login again now (YouTube Music could not be reached before).
+    RetryLogin,
+    /// Stop retrying and show the login screen.
+    ShowLogin,
     LoginCookie(String),
     LoginBrowser(String),
     /// Cookies from the "log in with the browser" flow.
@@ -57,6 +62,8 @@ pub struct Comment {
 
 pub enum UiMsg {
     NeedLogin { msg: String, accounts: Accounts },
+    /// YouTube Music cannot be reached: the saved login is kept and tried again soon.
+    Offline { msg: String, accounts: Accounts },
     /// Adding an account failed (the current session, if any, stays active).
     LoginFailed(String),
     LoggedIn { name: String, accounts: Accounts },
@@ -241,17 +248,48 @@ pub fn spawn_download(track: Track, post: Poster) {
     });
 }
 
+/// When to try the saved login again after YouTube Music could not be reached.
+#[derive(Default)]
+struct Retry {
+    at: Option<Instant>,
+    tries: u32,
+}
+
+impl Retry {
+    /// 2, 4, 8, 16, then every 30 seconds.
+    fn delay(tries: u32) -> Duration {
+        Duration::from_secs((2u64 << tries.min(4)).min(30))
+    }
+
+    fn schedule(&mut self) {
+        self.at = Some(Instant::now() + Self::delay(self.tries));
+        self.tries += 1;
+    }
+}
+
+/// The next command; a due login retry counts as one. None once the app is closing.
+fn next_cmd(rx: &Receiver<ApiCmd>, retry: &Retry) -> Option<ApiCmd> {
+    let Some(at) = retry.at else { return rx.recv().ok() };
+    match rx.recv_timeout(at.saturating_duration_since(Instant::now())) {
+        Ok(c) => Some(c),
+        Err(RecvTimeoutError::Timeout) => Some(ApiCmd::RetryLogin),
+        Err(RecvTimeoutError::Disconnected) => None,
+    }
+}
+
 pub fn spawn(rx: Receiver<ApiCmd>, post: Poster) {
     std::thread::Builder::new()
         .name("api".into())
         .spawn(move || {
             let mut client: Option<Client> = None;
             let mut accounts = Accounts::default();
+            let mut retry = Retry::default();
             let demo = cfg!(debug_assertions) && std::env::var_os("KTUNE_DEMO").is_some();
 
             // Log in with the active account's saved cookies.
-            let login_active = |accounts: &mut Accounts, client: &mut Option<Client>| -> bool {
+            let login_active = |accounts: &mut Accounts, client: &mut Option<Client>, retry: &mut Retry| -> bool {
                 *client = None;
+                retry.at = None;
                 if accounts.active.is_empty() {
                     post(UiMsg::NeedLogin { msg: String::new(), accounts: accounts.clone() });
                     return false;
@@ -259,6 +297,7 @@ pub fn spawn(rx: Receiver<ApiCmd>, post: Poster) {
                 let r = CookieJar::load_from(&account_cookie_path(&accounts.active))
                     .ok_or_else(|| tr!("保存されたログイン情報を読み込めません。", "Could not read the saved login.", "تعذّرت قراءة بيانات تسجيل الدخول المحفوظة.", "Ne eblas legi la konservitan ensaluton.").to_string())
                     .and_then(|jar| Client::new(&jar))
+                    .map_err(ApiError::LoggedOut)
                     .and_then(|c| c.account_info().map(|n| (c, n)));
                 match r {
                     Ok((c, (name, photo))) => {
@@ -271,10 +310,19 @@ pub fn spawn(rx: Receiver<ApiCmd>, post: Poster) {
                             }
                         }
                         *client = Some(c);
+                        retry.tries = 0;
                         post(UiMsg::LoggedIn { name, accounts: accounts.clone() });
                         true
                     }
-                    Err(e) => {
+                    // No network (yet), e.g. right after the PC started: that does not make
+                    // the login invalid, so do not ask for a new one.
+                    Err(ApiError::Other(msg)) => {
+                        retry.schedule();
+                        post(UiMsg::Offline { msg, accounts: accounts.clone() });
+                        false
+                    }
+                    Err(ApiError::LoggedOut(e)) => {
+                        retry.tries = 0;
                         post(UiMsg::NeedLogin { msg: e, accounts: accounts.clone() });
                         false
                     }
@@ -320,7 +368,7 @@ pub fn spawn(rx: Receiver<ApiCmd>, post: Poster) {
                 }
             };
 
-            while let Ok(cmd) = rx.recv() {
+            while let Some(cmd) = next_cmd(&rx, &retry) {
                 match cmd {
                     // Debug builds only: KTUNE_DEMO=1 skips login and shows public playlists.
                     ApiCmd::Init if demo => {
@@ -344,8 +392,20 @@ pub fn spawn(rx: Receiver<ApiCmd>, post: Poster) {
                     }
                     ApiCmd::Init => {
                         accounts = Accounts::load();
-                        if login_active(&mut accounts, &mut client) {
+                        if login_active(&mut accounts, &mut client, &mut retry) {
                             load_lists(&client);
+                        }
+                    }
+                    // (A click may arrive after an automatic retry already worked.)
+                    ApiCmd::RetryLogin => {
+                        if retry.at.is_some() && login_active(&mut accounts, &mut client, &mut retry) {
+                            load_lists(&client);
+                        }
+                    }
+                    ApiCmd::ShowLogin => {
+                        if retry.at.is_some() {
+                            retry = Retry::default();
+                            post(UiMsg::NeedLogin { msg: String::new(), accounts: accounts.clone() });
                         }
                     }
                     ApiCmd::LoginCookie(text) => {
@@ -377,7 +437,7 @@ pub fn spawn(rx: Receiver<ApiCmd>, post: Poster) {
                     ApiCmd::SwitchAccount(id) => {
                         if accounts.accounts.iter().any(|a| a.id == id) {
                             accounts.set_active(&id);
-                            if login_active(&mut accounts, &mut client) {
+                            if login_active(&mut accounts, &mut client, &mut retry) {
                                 load_lists(&client);
                             }
                         }
@@ -386,7 +446,7 @@ pub fn spawn(rx: Receiver<ApiCmd>, post: Poster) {
                         let was_active = accounts.active == id;
                         accounts.remove(&id);
                         if was_active {
-                            if login_active(&mut accounts, &mut client) {
+                            if login_active(&mut accounts, &mut client, &mut retry) {
                                 load_lists(&client);
                             }
                         } else if let Some(c) = &client {
@@ -487,4 +547,25 @@ pub fn spawn(rx: Receiver<ApiCmd>, post: Poster) {
             }
         })
         .expect("spawn api thread");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn login_retries() {
+        let secs: Vec<u64> = (0..7).map(|n| Retry::delay(n).as_secs()).collect();
+        assert_eq!(secs, [2, 4, 8, 16, 30, 30, 30]);
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let due = Retry { at: Some(Instant::now()), tries: 1 };
+        assert!(matches!(next_cmd(&rx, &due), Some(ApiCmd::RetryLogin)));
+        // Other commands are still handled while a retry is pending.
+        tx.send(ApiCmd::LoadHome).unwrap();
+        let later = Retry { at: Some(Instant::now() + Duration::from_secs(60)), tries: 1 };
+        assert!(matches!(next_cmd(&rx, &later), Some(ApiCmd::LoadHome)));
+        drop(tx);
+        assert!(next_cmd(&rx, &later).is_none());
+    }
 }

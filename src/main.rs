@@ -1928,12 +1928,17 @@ fn account_photo(s: &mut State, url: &str, target: ThumbTarget) -> Image {
 fn handle(ui: &AppWindow, msg: UiMsg) {
     let g = ui.global::<AppState>();
     match msg {
-        UiMsg::NeedLogin { msg, accounts } => {
+        // Offline: wait on the start screen (the API thread keeps trying) instead of asking
+        // for a login that is still valid.
+        msg @ (UiMsg::NeedLogin { .. } | UiMsg::Offline { .. }) => {
+            let offline = matches!(msg, UiMsg::Offline { .. });
+            let (UiMsg::NeedLogin { msg, accounts } | UiMsg::Offline { msg, accounts }) = msg else { return };
             set_accounts(ui, &accounts);
             if g.get_logged_in() {
                 stop_playback(ui);
             }
-            g.set_checking(false);
+            g.set_checking(offline);
+            g.set_offline(offline);
             g.set_logged_in(false);
             g.set_adding_account(false);
             g.set_busy(false);
@@ -2899,6 +2904,12 @@ fn main() {
         g.set_status("".into());
     });
     g.on_switch_account(move |id| send(ApiCmd::SwitchAccount(id.to_string())));
+    let w = ui.as_weak();
+    g.on_retry_login(move || {
+        w.unwrap().global::<AppState>().set_offline(false);
+        send(ApiCmd::RetryLogin);
+    });
+    g.on_show_login(move || send(ApiCmd::ShowLogin));
     g.on_remove_account(move |id| send(ApiCmd::RemoveAccount(id.to_string())));
     let w = ui.as_weak();
     g.on_refresh(move || {

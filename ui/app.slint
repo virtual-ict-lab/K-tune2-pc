@@ -99,6 +99,8 @@ export global Theme {
 export global AppState {
     // auth / accounts
     in-out property <bool> checking: true;
+    // While checking: YouTube Music could not be reached, trying again soon.
+    in-out property <bool> offline: false;
     in-out property <bool> logged-in: false;
     in-out property <bool> adding-account: false;
     in-out property <bool> busy: false;
@@ -251,6 +253,8 @@ export global AppState {
     callback cancel-web-login();
     in-out property <bool> web-login;
     callback switch-account(string);
+    callback retry-login();
+    callback show-login();
     callback remove-account(string);
     callback refresh();
     callback open-playlist(string, string);
@@ -2436,7 +2440,20 @@ export component AppWindow inherits Window {
     init => { Palette.color-scheme = Theme.dark ? ColorScheme.dark : ColorScheme.light; }
     changed dark => { Palette.color-scheme = Theme.dark ? ColorScheme.dark : ColorScheme.light; }
 
-    if AppState.checking: Text { text: @tr("起動中…"); color: Theme.subtext; }
+    if AppState.checking && !AppState.offline: Text { text: @tr("起動中…"); color: Theme.subtext; }
+    if AppState.checking && AppState.offline: VerticalLayout {
+        width: min(440px, root.width - 32px);
+        spacing: 12px;
+        alignment: center;
+        Text { text: @tr("YouTube Music に接続できません"); color: Theme.text; font-size: 20px; font-weight: 700; horizontal-alignment: center; wrap: word-wrap; }
+        Text { text: @tr("ログイン情報は保存されています。つながると自動で続行します。"); color: Theme.subtext; horizontal-alignment: center; wrap: word-wrap; }
+        HorizontalLayout {
+            alignment: center; spacing: 8px;
+            Button { text: @tr("再試行"); primary: true; clicked => { AppState.retry-login(); } }
+            Button { text: @tr("ログイン画面を開く"); clicked => { AppState.show-login(); } }
+        }
+        Text { text: AppState.status; color: Theme.subtext; font-size: 11px; horizontal-alignment: center; wrap: word-wrap; }
+    }
     if AppState.logged-in && !root.portrait && !AppState.adding-account: DesktopView {
         x: 0; y: 0; width: root.width; height: root.height;
         compact: root.width < 900px;
