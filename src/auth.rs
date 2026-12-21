@@ -146,6 +146,13 @@ impl CookieJar {
         parts.join("; ")
     }
 
+    /// The login is tied to the browser it was made in (Device Bound Session Credentials): that
+    /// browser renews these 10-minute cookies with a key that never leaves the PC's TPM. Copied
+    /// cookies of such a login stop working after an hour or two.
+    pub fn device_bound(&self) -> bool {
+        self.cookies.iter().any(|c| matches!(c.name.as_str(), "__Secure-1PSIDRTS" | "__Secure-3PSIDRTS"))
+    }
+
     pub fn sapisid(&self) -> Option<String> {
         self.get("__Secure-3PAPISID").or_else(|| self.get("SAPISID")).map(str::to_string)
     }
@@ -200,6 +207,12 @@ mod tests {
         assert_eq!(jar.get("HSID"), Some("1=2"));
         let back = CookieJar::parse_netscape(&jar.to_netscape());
         assert_eq!(back.header(), jar.header());
+    }
+
+    #[test]
+    fn detects_device_bound_login() {
+        assert!(!CookieJar::parse_header("SAPISID=a; __Secure-1PSIDTS=b; __Secure-3PSIDTS=c").device_bound());
+        assert!(CookieJar::parse_header("SAPISID=a; __Secure-3PSIDRTS=b").device_bound());
     }
 
     #[test]

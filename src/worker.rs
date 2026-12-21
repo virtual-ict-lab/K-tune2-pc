@@ -359,6 +359,9 @@ pub fn spawn(rx: Receiver<ApiCmd>, post: Poster) {
                 accounts.set_active(&id);
                 *client = Some(c);
                 post(UiMsg::LoggedIn { name, accounts: accounts.clone() });
+                if jar.device_bound() {
+                    post(UiMsg::Toast(tr!("このログインはブラウザに結びつけられているため、数時間で切れることがあります。切れたときは、別のブラウザ（Firefox など）から取り込んでください。", "This login is tied to the browser, so it may expire within hours. If it does, import the login from another browser such as Firefox.", "تسجيل الدخول هذا مرتبط بالمتصفح، وقد تنتهي صلاحيته خلال ساعات. إذا حدث ذلك، فاستورد تسجيل الدخول من متصفح آخر مثل Firefox.", "Ĉi tiu ensaluto estas ligita al la retumilo, do ĝi eble eksvalidiĝos post kelkaj horoj. Se tio okazos, importu la ensaluton el alia retumilo, ekzemple Firefox.").into()));
+                }
                 Ok(())
             };
 

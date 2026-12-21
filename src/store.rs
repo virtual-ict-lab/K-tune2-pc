@@ -72,6 +72,8 @@ pub struct Settings {
     /// Playlist track order: 0 = YouTube Music's, 1 = reversed, 2 = title, 3 = artist,
     /// 4 = album, 5 = shortest first, 6 = longest first.
     pub pl_sort: i32,
+    /// Browser for "Log in with the browser" (a name from `weblogin::browsers`, "" = the first found).
+    pub login_browser: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -143,6 +145,7 @@ impl Default for Settings {
             check_updates: true,
             dismissed_update: String::new(),
             pl_sort: 0,
+            login_browser: String::new(),
         }
     }
 }

@@ -1,4 +1,4 @@
-//! "Log in with the browser": opens Chrome / Edge / Brave with a throwaway profile on the YouTube
+//! "Log in with the browser": opens Chrome / Edge / Brave (the user's pick) with a throwaway profile on the YouTube
 //! Music sign-in page. While the user signs in the browser is a plain one – Google refuses to sign
 //! in browsers that are remote controlled ("This browser or app may not be secure"). Once the
 //! window shows YouTube Music (or the user closed it) the browser is closed, the same profile is
@@ -18,6 +18,10 @@ use tungstenite::{Message, WebSocket};
 
 /// The sign-in link of music.youtube.com's own "Sign in" button.
 const SIGN_IN: &str = "https://accounts.google.com/ServiceLogin?ltmpl=music&service=youtube&passive=true&continue=https%3A%2F%2Fwww.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue%26next%3Dhttps%253A%252F%252Fmusic.youtube.com%252F";
+/// Chrome on Windows ties a new Google login to this PC's TPM (Device Bound Session Credentials).
+/// Only that browser profile can then renew the login, so the cookies we take from it would stop
+/// working after an hour or two. Switched off for the throwaway profile to get a normal login.
+const UNBOUND: &str = "--disable-features=EnableBoundSessionCredentials,DeviceBoundSessions";
 const GIVE_UP: Duration = Duration::from_secs(15 * 60);
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
@@ -36,50 +40,68 @@ fn profile_dir() -> PathBuf {
     config_dir().join("login-browser")
 }
 
-/// Installed Chromium based browsers, preferred first.
-fn find_browser() -> Option<PathBuf> {
+/// Installed Chromium based browsers, preferred first: (name shown to the user, executable).
+pub fn browsers() -> Vec<(&'static str, PathBuf)> {
     #[cfg(windows)]
-    {
-        let mut c = Vec::new();
-        for var in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
-            if let Ok(base) = std::env::var(var) {
-                let b = PathBuf::from(base);
-                c.push(b.join(r"Google\Chrome\Application\chrome.exe"));
-                c.push(b.join(r"Microsoft\Edge\Application\msedge.exe"));
-                c.push(b.join(r"BraveSoftware\Brave-Browser\Application\brave.exe"));
-            }
-        }
-        // Chrome anywhere, then Edge, then Brave.
-        c.sort_by_key(|p| ["chrome.exe", "msedge.exe", "brave.exe"].iter().position(|n| p.ends_with(n)));
-        c.into_iter().find(|p| p.is_file())
-    }
+    let candidates: Vec<(&'static str, PathBuf)> = {
+        let bases: Vec<PathBuf> = ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"]
+            .iter()
+            .filter_map(|v| std::env::var_os(v).map(PathBuf::from))
+            .collect();
+        [
+            ("Chrome", r"Google\Chrome\Application\chrome.exe"),
+            ("Edge", r"Microsoft\Edge\Application\msedge.exe"),
+            ("Brave", r"BraveSoftware\Brave-Browser\Application\brave.exe"),
+        ]
+        .iter()
+        .flat_map(|(name, rel)| bases.iter().map(move |b| (*name, b.join(rel))))
+        .collect()
+    };
     #[cfg(target_os = "macos")]
-    {
+    let candidates: Vec<(&'static str, PathBuf)> = {
         let mut roots = vec![PathBuf::from("/Applications")];
         if let Some(home) = dirs::home_dir() {
             roots.push(home.join("Applications"));
         }
-        let apps = [
-            "Google Chrome.app/Contents/MacOS/Google Chrome",
-            "Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-            "Brave Browser.app/Contents/MacOS/Brave Browser",
-            "Chromium.app/Contents/MacOS/Chromium",
-        ];
-        apps.iter().flat_map(|a| roots.iter().map(move |r| r.join(a))).find(|p| p.is_file())
-    }
+        [
+            ("Chrome", "Google Chrome.app/Contents/MacOS/Google Chrome"),
+            ("Edge", "Microsoft Edge.app/Contents/MacOS/Microsoft Edge"),
+            ("Brave", "Brave Browser.app/Contents/MacOS/Brave Browser"),
+            ("Chromium", "Chromium.app/Contents/MacOS/Chromium"),
+        ]
+        .iter()
+        .flat_map(|(name, app)| roots.iter().map(move |r| (*name, r.join(app))))
+        .collect()
+    };
     #[cfg(not(any(windows, target_os = "macos")))]
-    {
-        let path = std::env::var_os("PATH")?;
-        for name in ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge", "brave-browser"] {
-            for dir in std::env::split_paths(&path) {
-                let p = dir.join(name);
-                if p.is_file() {
-                    return Some(p);
-                }
-            }
+    let candidates: Vec<(&'static str, PathBuf)> = {
+        let dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+        [
+            ("Chrome", "google-chrome"),
+            ("Chrome", "google-chrome-stable"),
+            ("Chromium", "chromium"),
+            ("Chromium", "chromium-browser"),
+            ("Edge", "microsoft-edge"),
+            ("Brave", "brave-browser"),
+        ]
+        .iter()
+        .flat_map(|(name, exe)| dirs.iter().map(move |d| (*name, d.join(exe))))
+        .collect()
+    };
+    let mut found: Vec<(&'static str, PathBuf)> = Vec::new();
+    for (name, path) in candidates {
+        if path.is_file() && !found.iter().any(|(n, _)| *n == name) {
+            found.push((name, path));
         }
-        None
     }
+    found
+}
+
+/// The browser the user picked (by name), else the first installed one.
+fn find_browser(choice: &str) -> Option<PathBuf> {
+    let mut all = browsers();
+    let i = all.iter().position(|(n, _)| *n == choice).unwrap_or(0);
+    (i < all.len()).then(|| all.swap_remove(i).1)
 }
 
 /// True while a browser has the profile open (it keeps "lockfile" open exclusively). Edge may
@@ -134,7 +156,7 @@ impl Browser {
         let mut cmd = Command::new(exe);
         cmd.arg(format!("--user-data-dir={}", profile.display()))
             // Without the last one Edge restarts itself as another process when started by an app.
-            .args(["--no-first-run", "--no-default-browser-check", "--disable-sync", "--edge-skip-compat-layer-relaunch"])
+            .args(["--no-first-run", "--no-default-browser-check", "--disable-sync", "--edge-skip-compat-layer-relaunch", UNBOUND])
             .args(if cfg!(target_os = "macos") { &["--use-mock-keychain"][..] } else { &[] })
             .args(args)
             .stdin(Stdio::null())
@@ -372,18 +394,19 @@ fn to_jar(cookies: &Value) -> CookieJar {
 
 /// Runs the whole login; blocks until the user signed in, closed the browser or cancelled.
 /// `status` receives progress messages for the login screen.
-pub fn login(status: &dyn Fn(&str)) -> Result<CookieJar, String> {
+/// `browser` is a name from [`browsers`]; an unknown one (or "") uses the first browser found.
+pub fn login(browser: &str, status: &dyn Fn(&str)) -> Result<CookieJar, String> {
     if RUNNING.swap(true, Ordering::SeqCst) {
         return Err(tr!("ブラウザでのログインはすでに進行中です。", "A browser login is already in progress.", "تسجيل الدخول عبر المتصفح جارٍ بالفعل.", "Retumila ensaluto jam okazas.").into());
     }
     CANCEL.store(false, Ordering::SeqCst);
-    let r = run(status, SIGN_IN);
+    let r = run(browser, status, SIGN_IN);
     RUNNING.store(false, Ordering::SeqCst);
     r
 }
 
-fn run(status: &dyn Fn(&str), start_url: &str) -> Result<CookieJar, String> {
-    let exe = find_browser().ok_or(
+fn run(browser: &str, status: &dyn Fn(&str), start_url: &str) -> Result<CookieJar, String> {
+    let exe = find_browser(browser).ok_or(
         tr!("Chrome / Edge / Brave が見つかりませんでした。下の「ほかの方法」でログインしてください。", "Chrome / Edge / Brave was not found. Please use one of the \"Other ways\" below.", "لم يُعثر على Chrome / Edge / Brave. يُرجى استخدام إحدى «طرق أخرى» أدناه.", "Chrome / Edge / Brave ne troviĝis. Bonvolu uzi unu el la „Aliaj manieroj“ sube."),
     )?;
     let profile = Profile(profile_dir());
@@ -498,8 +521,8 @@ mod tests {
             std::thread::sleep(Duration::from_secs(8));
             cancel();
         });
-        let r = login(&|m| println!("status: {m}"));
-        println!("browser: {:?}", find_browser());
+        println!("browsers: {:?}", browsers());
+        let r = login("", &|m| println!("status: {m}"));
         assert_eq!(r.err().as_deref(), Some(""));
         assert!(!profile_dir().exists());
     }
@@ -508,7 +531,7 @@ mod tests {
     #[test]
     #[ignore]
     fn lockfile_tracks_browser() {
-        let exe = find_browser().unwrap();
+        let exe = find_browser("").unwrap();
         let dir = config_dir().join("login-browser-locktest");
         remove_profile(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -530,7 +553,9 @@ mod tests {
     #[ignore]
     fn whole_flow_signed_out() {
         CANCEL.store(false, Ordering::SeqCst);
-        let r = run(&|m| println!("status: {m}"), "https://music.youtube.com/");
+        // KTUNE_TEST_BROWSER=Edge picks a browser.
+        let name = std::env::var("KTUNE_TEST_BROWSER").unwrap_or_default();
+        let r = run(&name, &|m| println!("status: {m}"), "https://music.youtube.com/");
         println!("result: {:?}", r.as_ref().map(|j| j.cookies.len()));
         assert!(r.err().unwrap().starts_with("ログイン情報が見つかりません"));
         assert!(!profile_dir().exists());
