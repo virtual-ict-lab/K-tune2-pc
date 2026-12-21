@@ -320,8 +320,8 @@ msgstr "Logging in with the browser…"
 msgid "ブラウザでログイン"
 msgstr "Log in with the browser"
 
-msgid "ログイン用のブラウザウィンドウ（Chrome / Edge）が開きます。いつも通り Google アカウントでログインすると、自動で K-tune に取り込まれます。普段のブラウザのログイン状態には影響しません。"
-msgstr "A browser window (Chrome / Edge) opens for the login. Log in with your Google account as usual and K-tune picks it up automatically. Your normal browser's logins are not affected."
+msgid "ログイン用のブラウザウィンドウ（Chrome / Edge など。右で選べます）が開きます。いつも通り Google アカウントでログインすると、自動で K-tune に取り込まれます。普段のブラウザのログイン状態には影響しません。"
+msgstr "A browser window (Chrome / Edge etc., pick one on the right) opens for the login. Log in with your Google account as usual and K-tune picks it up automatically. Your normal browser's logins are not affected."
 
 msgid "ブラウザでのログインをやめる"
 msgstr "Stop the browser login"

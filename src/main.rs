@@ -235,13 +235,16 @@ fn track_item(t: &Track) -> TrackItem {
 }
 
 fn show_toast(ui: &AppWindow, msg: impl Into<SharedString>) {
-    ui.global::<AppState>().set_toast(msg.into());
+    let msg = msg.into();
+    // Long messages stay longer, so that they can be read.
+    let secs = if msg.chars().count() > 60 { 12 } else { 4 };
+    ui.global::<AppState>().set_toast(msg);
     let token = with(|s| {
         s.toast_token += 1;
         s.toast_token
     });
     let weak = ui.as_weak();
-    slint::Timer::single_shot(Duration::from_secs(4), move || {
+    slint::Timer::single_shot(Duration::from_secs(secs), move || {
         if let Some(ui) = weak.upgrade() {
             if with(|s| s.toast_token == token) {
                 ui.global::<AppState>().set_toast("".into());
@@ -944,6 +947,9 @@ fn push_settings(ui: &AppWindow) {
     g.set_mono(st.mono);
     g.set_volume(st.volume);
     g.set_end_action(st.end_action);
+    let names: Vec<SharedString> = weblogin::browsers().into_iter().map(|(n, _)| n.into()).collect();
+    g.set_web_browser(names.iter().position(|n| n.as_str() == st.login_browser).unwrap_or(0) as i32);
+    g.set_web_browsers(ModelRc::from(Rc::new(VecModel::from(names))));
     g.set_repeat_one(st.repeat_one);
     g.set_sidebar_open(st.sidebar_open);
     g.set_discord(st.discord);
@@ -3078,17 +3084,22 @@ fn main() {
     g.on_login_cookie(move |text| send(ApiCmd::LoginCookie(text.to_string())));
     g.on_login_browser(move |b| send(ApiCmd::LoginBrowser(b.to_string())));
     let w = ui.as_weak();
+    g.on_set_web_browser(|name| {
+        with(|s| s.saved.settings.login_browser = name.to_string());
+        schedule_save();
+    });
     g.on_login_web(move || {
         if weblogin::running() {
             return;
         }
+        let browser = with(|s| s.saved.settings.login_browser.clone());
         w.unwrap().global::<AppState>().set_web_login(true);
         let (api, post) = with(|s| (s.api.clone(), s.post.clone()));
         post(UiMsg::Busy(true));
         post(UiMsg::Status(tr!("ブラウザを起動しています…", "Starting the browser…", "جارٍ تشغيل المتصفح…", "Lanĉante la retumilon…")));
         std::thread::spawn(move || {
             let status = |m: &str| post(UiMsg::Status(m.to_string()));
-            match weblogin::login(&status) {
+            match weblogin::login(&browser, &status) {
                 Ok(jar) => {
                     let _ = api.send(ApiCmd::LoginJar(jar));
                 }

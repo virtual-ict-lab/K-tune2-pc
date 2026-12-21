@@ -320,8 +320,8 @@ msgstr "Ensalutante per la retumilo…"
 msgid "ブラウザでログイン"
 msgstr "Ensaluti per la retumilo"
 
-msgid "ログイン用のブラウザウィンドウ（Chrome / Edge）が開きます。いつも通り Google アカウントでログインすると、自動で K-tune に取り込まれます。普段のブラウザのログイン状態には影響しません。"
-msgstr "Retumila fenestro (Chrome / Edge) malfermiĝas por la ensaluto. Ensalutu per via Google-konto kiel kutime, kaj K-tune aŭtomate prenas ĝin. La ensalutoj de via kutima retumilo ne estas tuŝataj."
+msgid "ログイン用のブラウザウィンドウ（Chrome / Edge など。右で選べます）が開きます。いつも通り Google アカウントでログインすると、自動で K-tune に取り込まれます。普段のブラウザのログイン状態には影響しません。"
+msgstr "Retumila fenestro (Chrome / Edge ktp., elektu ĝin dekstre) malfermiĝas por la ensaluto. Ensalutu per via Google-konto kiel kutime, kaj K-tune aŭtomate prenas ĝin. La ensalutoj de via kutima retumilo ne estas tuŝataj."
 
 msgid "ブラウザでのログインをやめる"
 msgstr "Ĉesigi la retumilan ensaluton"

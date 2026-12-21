@@ -73,8 +73,8 @@ powershell -ExecutionPolicy Bypass -File scripts\package-windows.ps1
 
 ## ログイン
 
-1. **ブラウザでログイン**（おすすめ）：K-tune 専用の使い捨てプロフィールで Chrome / Edge / Brave（Linux は Chrome / Chromium など）を開きます。いつも通り Google アカウントでログインすると、ログイン中のブラウザには接続しません（Google が自動操作と判定してログインを拒否するため）。YouTube Music の画面になったらブラウザを閉じ、同じプロフィールをヘッドレスで開き直して DevTools プロトコルで youtube.com の Cookie だけを取り込み、プロフィールを削除します。普段のブラウザには影響しません。
-2. **ブラウザから取り込む**：yt-dlp の `--cookies-from-browser` を使います。Firefox なら確実に動きます。Chrome / Edge は App-Bound Encryption により失敗することがあります。
+1. **ブラウザでログイン**（おすすめ）：K-tune 専用の使い捨てプロフィールで Chrome / Edge / Brave（Linux は Chrome / Chromium など）を開きます。複数入っているときは、ボタンの右で使うブラウザを選べます（選んだものは保存されます）。いつも通り Google アカウントでログインすると、ログイン中のブラウザには接続しません（Google が自動操作と判定してログインを拒否するため）。YouTube Music の画面になったらブラウザを閉じ、同じプロフィールをヘッドレスで開き直して DevTools プロトコルで youtube.com の Cookie だけを取り込み、プロフィールを削除します。普段のブラウザには影響しません。Windows 版 Chrome はログインを PC の TPM に結びつけ（DBSC）、取り出した Cookie が数時間で使えなくなるため、このプロフィールでだけ DBSC をオフにしています。
+2. **ブラウザから取り込む**：yt-dlp の `--cookies-from-browser` を使います。Firefox なら確実に動きます。Chrome / Edge は App-Bound Encryption により失敗することがあり、取り込めても DBSC により数時間でログインが切れることがあります。
 3. **Cookie を貼り付け**：ブラウザで music.youtube.com を開き、F12 → ネットワーク → `browse` リクエスト → リクエストヘッダーの `cookie` の値を貼り付けます。cookies.txt（Netscape 形式）も使えます。
 
 保存されるのは youtube.com ドメインの Cookie だけです。保存先はアカウントごとに `%APPDATA%\K-tune\accounts\<id>.txt`（Linux は `~/.config/K-tune/accounts/<id>.txt`、権限 600）。

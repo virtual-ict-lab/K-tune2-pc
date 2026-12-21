@@ -272,6 +272,10 @@ export global AppState {
     callback cancel-login();
     // "Log in with the browser" (a browser window is open while web-login).
     callback login-web();
+    // Installed browsers for it, and the one picked (index; it is saved by name).
+    in property <[string]> web-browsers;
+    in-out property <int> web-browser;
+    callback set-web-browser(string);
     callback cancel-web-login();
     in-out property <bool> web-login;
     callback switch-account(string);
@@ -2300,14 +2304,27 @@ component LoginView inherits Rectangle {
                     padding: 24px; spacing: 10px;
                     Text { text: AppState.adding-account ? @tr("アカウントを追加") : "K-tune"; font-size: 28px; font-weight: 800; color: Theme.text; }
                     Text { text: @tr("YouTube Music アカウントでログインします。"); color: Theme.subtext; wrap: word-wrap; }
-                    Button {
-                        text: AppState.web-login ? @tr("ブラウザでログイン中…") : @tr("ブラウザでログイン");
-                        primary: true;
-                        enabled: !AppState.busy;
-                        clicked => { AppState.login-web(); }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Button {
+                            horizontal-stretch: 1;
+                            text: AppState.web-login ? @tr("ブラウザでログイン中…") : @tr("ブラウザでログイン");
+                            primary: true;
+                            enabled: !AppState.busy;
+                            clicked => { AppState.login-web(); }
+                        }
+                        // Only worth a choice with more than one browser installed.
+                        if AppState.web-browsers.length > 1: ComboBox {
+                            min-width: 120px;
+                            horizontal-stretch: 0;
+                            enabled: !AppState.busy;
+                            model: AppState.web-browsers;
+                            current-index <=> AppState.web-browser;
+                            selected(name) => { AppState.set-web-browser(name); }
+                        }
                     }
                     Text {
-                        text: @tr("ログイン用のブラウザウィンドウ（Chrome / Edge）が開きます。いつも通り Google アカウントでログインすると、自動で K-tune に取り込まれます。普段のブラウザのログイン状態には影響しません。");
+                        text: @tr("ログイン用のブラウザウィンドウ（Chrome / Edge など。右で選べます）が開きます。いつも通り Google アカウントでログインすると、自動で K-tune に取り込まれます。普段のブラウザのログイン状態には影響しません。");
                         color: Theme.subtext; wrap: word-wrap; font-size: 12px;
                     }
                     if AppState.web-login: Button {
@@ -2658,10 +2675,10 @@ export component AppWindow inherits Window {
     if AppState.confirm-delete-pl: ConfirmDeletePlaylistDialog { x: 0; y: 0; width: root.width; height: root.height; }
 
     if AppState.toast != "": Rectangle {
-        width: min(root.width - 32px, toast-text.preferred-width + 32px);
-        height: 40px;
+        width: min(min(root.width - 32px, 640px), toast-text.preferred-width + 32px);
+        height: max(40px, toast-text.preferred-height + 22px);
         x: (root.width - self.width) / 2;
-        y: root.height - 150px;
+        y: root.height - 110px - self.height;
         border-radius: 8px;
         background: Theme.popup;
         drop-shadow-blur: 12px;
@@ -2669,7 +2686,7 @@ export component AppWindow inherits Window {
         toast-text := Text {
             width: parent.width - 32px;
             text: AppState.toast; color: Theme.text; font-size: 13px;
-            overflow: elide; horizontal-alignment: center; vertical-alignment: center;
+            wrap: word-wrap; horizontal-alignment: center; vertical-alignment: center;
         }
     }
 }
