@@ -4,6 +4,7 @@
   Per-user install into %LOCALAPPDATA%\Programs\K-tune: no administrator rights needed.
   Settings and logins live in %APPDATA%\K-tune and are not touched by install / uninstall.
   Keep UpgradeCode unchanged forever: it lets a newer MSI replace an older one.
+  Needs the WiX Util extension (WixToolset.Util.wixext) for the quiet command below.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package Name="K-tune"
@@ -40,6 +41,31 @@
     <ComponentGroup Id="AppFiles" Directory="INSTALLFOLDER">
       <Files Include="$(Stage)\**" />
     </ComponentGroup>
+
+    <!--
+      Close a running K-tune first. Older versions hide into the tray when Windows asks
+      them to close, so the installer waited for them and asked the user again and again
+      ("The following applications should be closed..."). Every program started from the
+      install folder (K-tune, its yt-dlp) is ended before the files are checked. Runs as the
+      user, without a console window; if it fails the installer goes on as before.
+      No braces or brackets other than the property in the command: the value is a formatted string.
+    -->
+    <SetProperty Id="WixQuietExecCmdLine" Sequence="execute" Before="CloseRunningKtune"
+                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command &quot;$p = Get-Process -ErrorAction SilentlyContinue | Where-Object Path -like '[INSTALLFOLDER]*'; $p | Stop-Process -Force -ErrorAction SilentlyContinue; $p | Wait-Process -Timeout 15 -ErrorAction SilentlyContinue; exit 0&quot;" />
+    <CustomAction Id="CloseRunningKtune" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec"
+                  Execute="immediate" Return="ignore" />
+
+    <!-- Open K-tune when the installer was started normally (double click), so an update also
+         brings back the K-tune it closed. Silent installs (/qn, /passive) do not run this. -->
+    <CustomAction Id="LaunchKtune" Directory="INSTALLFOLDER" ExeCommand="&quot;[INSTALLFOLDER]k-tune.exe&quot;"
+                  Execute="immediate" Impersonate="yes" Return="asyncNoWait" />
+
+    <InstallExecuteSequence>
+      <Custom Action="CloseRunningKtune" Before="InstallValidate" />
+    </InstallExecuteSequence>
+    <InstallUISequence>
+      <Custom Action="LaunchKtune" After="ExecuteAction" Condition="NOT Installed AND NOT REMOVE" />
+    </InstallUISequence>
 
     <Component Id="StartMenuShortcut" Directory="ProgramMenuFolder">
       <Shortcut Id="KtuneShortcut"
