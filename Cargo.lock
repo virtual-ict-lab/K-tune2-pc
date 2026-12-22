@@ -2749,6 +2749,7 @@ dependencies = [
  "image",
  "libc",
  "libloading 0.8.9",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "sha1_smol",
@@ -4567,6 +4568,7 @@ dependencies = [
  "i-slint-renderer-software",
  "once_cell",
  "pin-weak",
+ "raw-window-handle",
  "slint-macros",
  "vtable",
 ]
