@@ -64,7 +64,7 @@ cargo run --release
 配布するときは `k-tune.exe` と同じ場所に `lib/`（`libmpv-2.dll` と `yt-dlp/`）を置きます。
 探索順は、exe と同じ場所 → `exe/lib` →（デバッグビルドのみ）リポジトリの `lib/` → OS の既定パスです。
 
-Windows の zip とインストーラー（MSI）は次のスクリプトで `target/windows/` に作れます（MSI には WiX Toolset 5 が必要：`dotnet tool install --global wix --version 5.0.2`）。
+Windows の zip とインストーラー（MSI）は次のスクリプトで `target/windows/` に作れます（MSI には WiX Toolset 5 と Util 拡張が必要：`dotnet tool install --global wix --version 5.0.2` と `wix extension add -g WixToolset.Util.wixext/5.0.2`）。
 
 ```powershell
 cargo build --release

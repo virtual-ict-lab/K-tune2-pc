@@ -4,6 +4,8 @@
 mod i18n;
 mod addons;
 mod auth;
+#[cfg(windows)]
+mod endsession;
 mod lyrics;
 mod mpv;
 mod presence;
@@ -3747,11 +3749,37 @@ fn main() {
 
     send(ApiCmd::Init);
     ui.show().expect("failed to show window");
+    // Signing out, shutting down or an installer: save and quit instead of hiding in the tray.
+    // The native window appears shortly after the event loop starts.
+    #[cfg(windows)]
+    let end_timer = {
+        let t = Rc::new(slint::Timer::default());
+        let me = Rc::downgrade(&t);
+        let w = ui.as_weak();
+        let mut tries = 0;
+        t.start(slint::TimerMode::Repeated, Duration::from_millis(200), move || {
+            tries += 1;
+            let Some(ui) = w.upgrade() else { return };
+            let done = endsession::install(ui.window(), || {
+                remember_pip();
+                with(|s| s.saved.save());
+                let _ = slint::quit_event_loop();
+            });
+            if done || tries >= 50 {
+                if let Some(t) = me.upgrade() {
+                    t.stop();
+                }
+            }
+        });
+        t
+    };
     check_for_update(&ui);
     slint::run_event_loop_until_quit().expect("event loop failed");
     drop(sync_timer);
     #[cfg(any(windows, target_os = "macos"))]
     drop(theme_timer);
+    #[cfg(windows)]
+    drop(end_timer);
     // Save first: nothing below may be allowed to lose the settings.
     remember_pip();
     with(|s| s.saved.save());
